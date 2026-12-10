@@ -1,0 +1,29 @@
+services:
+  bot:
+    build: .
+    environment:
+      BOT_TOKEN: ${BOT_TOKEN:?copy .env.example to .env and set BOT_TOKEN}
+      ALLOWED_USERS: ${ALLOWED_USERS:?copy .env.example to .env and set ALLOWED_USERS}
+      YUBAL_URL: ${YUBAL_URL:-http://yubal:8000}
+      REPLY_TO_STRANGERS: ${REPLY_TO_STRANGERS:-false}
+      ALLOW_GROUPS: ${ALLOW_GROUPS:-false}
+      READ_GROUP_MESSAGES: ${READ_GROUP_MESSAGES:-false}
+      BOT_NAME: ${BOT_NAME:-}
+      BOT_PHOTO: ${BOT_PHOTO:-}
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+networks:
+  default:
+    name: ${YUBAL_NETWORK:-yubal_default}
+    external: true
