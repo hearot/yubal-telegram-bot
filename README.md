@@ -4,15 +4,17 @@
 
 <h1>yubal-telegram-bot</h1>
 
-**A Telegram bot that sends YouTube Music links to Yubal.**
+**A Telegram bot that sends YouTube Music links to Yubal, or to yubal-sec.**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/hearot/yubal-telegram-bot/ci.yml?branch=master&style=flat-square&label=CI)](https://github.com/hearot/yubal-telegram-bot/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-3aa99f?style=flat-square)](./LICENSE)
 
-[Usage](#-usage) · [Self-hosting](#-self-hosting) · [Configuration](#%EF%B8%8F-configuration) · [Development](#%EF%B8%8F-development)
+[Usage](#-usage) · [Self-hosting](#-self-hosting) · [yubal-sec](#-yubal-sec) · [Configuration](#%EF%B8%8F-configuration) · [Development](#%EF%B8%8F-development)
 
 </div>
 
 [Yubal](https://github.com/guillevc/yubal) is a self-hosted YouTube Music downloader. Send a link to this bot, and Yubal downloads it into your library. The files stay there: they are **not** sent to Telegram.
+
+The bot works with Yubal and with [yubal-sec](https://github.com/hearot/yubal-sec), its fork with a login and API keys, in the same way: it finds out by itself which one it is talking to.
 
 > [!NOTE]
 > This is an unofficial project, not affiliated with Yubal. It was made for Yubal 0.10.0.
@@ -40,7 +42,7 @@ The bot only remembers in memory which downloads it is following. If you restart
 
 ## 🚀 Self-hosting
 
-First of all, you need a working [Yubal](https://github.com/guillevc/yubal#readme) server, and a bot:
+First of all, you need a working [Yubal](https://github.com/guillevc/yubal#readme) or [yubal-sec](https://github.com/hearot/yubal-sec#readme) server, and a bot:
 
 1. Create the bot by sending `/newbot` to [@BotFather](https://t.me/BotFather) and following the instructions to get a **token**.
 2. Find the **Telegram IDs** of the people that may use the bot. If you do not know yours, your own bot can tell you: run it with `ALLOWED_USERS` set to `1` and `REPLY_TO_STRANGERS` set to `true`, then send `/start` to it. Once you have set your ID, set `REPLY_TO_STRANGERS` back to `false` and restart the bot.
@@ -50,7 +52,7 @@ Then run it in one of the following ways. The bot uses long polling, so it needs
 Run **one instance per token**: Telegram rejects concurrent polling.
 
 > [!WARNING]
-> Yubal has no password, so anyone who can reach it can use it: do not expose it to the Internet. Whoever has the Telegram account of an allowed user can use it, too: turn on two-step verification.
+> Yubal has no password, so anyone who can reach it can use it: do not expose it to the Internet, or use [yubal-sec](#-yubal-sec), which has one. Whoever has the Telegram account of an allowed user can use it, too: turn on two-step verification.
 
 ### Docker Compose
 
@@ -61,7 +63,7 @@ cp .env.example .env  # Then, set BOT_TOKEN and ALLOWED_USERS in .env
 docker compose up -d
 ```
 
-The bot joins the Docker network of Yubal, so Yubal does not need to publish its port for the bot: if you only want to open its web page from the same machine, publish it as `127.0.0.1:8000:8000`. The network is called `yubal_default` if Yubal was started with Docker Compose from a folder named `yubal`. If yours has another name (see `docker network ls`), set `YUBAL_NETWORK` in `.env`.
+The bot joins the Docker network of Yubal, so Yubal does not need to publish its port for the bot: if you only want to open its web page from the same machine, publish it as `127.0.0.1:8000:8000`. The network is called `yubal_default` if Yubal was started with Docker Compose from a folder named `yubal`, and `yubal-sec_default` if yubal-sec was started from one named `yubal-sec`. If yours has another name (see `docker network ls`), set `YUBAL_NETWORK` in `.env`.
 
 If Yubal is not in Docker, or is on another machine, remove the `networks` section from `docker-compose.yml` and set `YUBAL_URL` in `.env`: keep in mind that `127.0.0.1` is the container of the bot itself.
 
@@ -101,6 +103,8 @@ On NixOS, use the module to run it as a sandboxed systemd service:
             tokenFile = "/var/lib/secrets/yubal-telegram-bot-token";
             allowedUsersFile = "/var/lib/secrets/yubal-telegram-bot-users";
             yubalUrl = "http://127.0.0.1:8000";
+            # Only for yubal-sec with a login:
+            # yubalApiKeyFile = "/var/lib/secrets/yubal-telegram-bot-api-key";
           };
         }
       ];
@@ -109,7 +113,7 @@ On NixOS, use the module to run it as a sandboxed systemd service:
 }
 ```
 
-The token file contains nothing but the token, and the other one contains the Telegram IDs. Both may be readable by root only. Keep them strings: a file in the Nix store would be readable by everyone. Secrets managed by [sops-nix](https://github.com/Mic92/sops-nix) or [agenix](https://github.com/ryantm/agenix) work, too.
+The token file contains nothing but the token, the one of the users contains the Telegram IDs, and the one of the API key, if any, nothing but the key. They may be readable by root only. Keep them strings: a file in the Nix store would be readable by everyone. Secrets managed by [sops-nix](https://github.com/Mic92/sops-nix) or [agenix](https://github.com/ryantm/agenix) work, too.
 
 ### Python
 
@@ -124,6 +128,33 @@ pip install -r requirements.txt
 python -m yubal_telegram_bot --token "your token" --allowed-users "your ID"
 ```
 
+## 🔐 yubal-sec
+
+[yubal-sec](https://github.com/hearot/yubal-sec) is a fork of Yubal that asks for a password, or for an **API key**, before doing anything. To use the bot with it, give the bot a key of its own:
+
+1. Create the key. Either open the web interface of yubal-sec, log in and go to **API keys**, or run this on its machine:
+
+   ```sh
+   docker compose exec yubal yubal-api keys create "telegram bot"  # With Docker Compose
+   sudo yubal-api keys create "telegram bot"                       # On NixOS
+   ```
+
+   The key, which starts with `yubal_`, is shown only once.
+
+2. Give it to the bot in one of these ways, then restart it:
+
+   ```sh
+   YUBAL_API_KEY=yubal_…                                   # In .env, with Docker Compose
+   python -m yubal_telegram_bot --yubal-api-key "yubal_…"  # With Python
+   services.yubal-telegram-bot.yubalApiKeyFile = "/var/lib/secrets/yubal-telegram-bot-api-key";  # On NixOS
+   ```
+
+When it starts, the bot says in its logs what it found: Yubal, yubal-sec that accepted the key, or yubal-sec that asks for one or refused it. In the last case, the users are told so when they send a link.
+
+Nothing has to be set for Yubal itself, nor for yubal-sec when its login is turned off (`YUBAL_AUTH=off`): leave the key empty. To tell the two apart, the bot asks for `/api/sec`, which only yubal-sec answers to. The key is sent to the URL of Yubal and nowhere else, as an `Authorization: Bearer` header, or as `X-API-Key` when the URL has the credentials of a reverse proxy in it. It is never written in the logs.
+
+To take the access away from the bot, revoke its key in the web interface of yubal-sec.
+
 ## ⚙️ Configuration
 
 | Option | Environment variable | Value |
@@ -132,7 +163,9 @@ python -m yubal_telegram_bot --token "your token" --allowed-users "your ID"
 | `-f`, `--token-file` | `BOT_TOKEN_FILE` | A file containing the token |
 | `-u`, `--allowed-users` | `ALLOWED_USERS` | The Telegram IDs of the users, and of the groups, that may use the bot, separated by commas or spaces |
 | `-U`, `--allowed-users-file` | `ALLOWED_USERS_FILE` | A file containing the IDs, where comments start with `#` |
-| `-y`, `--yubal-url` | `YUBAL_URL` | The URL of Yubal (by default, `http://127.0.0.1:8000`) |
+| `-y`, `--yubal-url` | `YUBAL_URL` | The URL of Yubal, or of yubal-sec (by default, `http://127.0.0.1:8000`) |
+| `-k`, `--yubal-api-key` | `YUBAL_API_KEY` | The [API key](#-yubal-sec) of yubal-sec (by default, none, as Yubal has no keys) |
+| `-K`, `--yubal-api-key-file` | `YUBAL_API_KEY_FILE` | A file containing the API key |
 | `--reply-to-strangers` | `REPLY_TO_STRANGERS` | Whether users that are not allowed are told their ID, in private, when they send `/start`: `true` or `false` (by default, `false`: they get no answer, as if the bot were unused) |
 | `--allow-groups` | `ALLOW_GROUPS` | Whether the bot works in [groups](#groups): `true` or `false` (by default, `false`) |
 | `--read-group-messages` | `READ_GROUP_MESSAGES` | Whether the bot sees all the messages in groups: `true` or `false` (by default, `false`) |
@@ -196,3 +229,7 @@ The Nix package takes the dependencies from nixpkgs: update them using `nix flak
 ## 📄 License
 
 Released under the [MIT License](./LICENSE). The logo is the one of [Yubal](https://github.com/guillevc/yubal), created by Guillermo Alfonso Varela Chouciño and released under the [MIT License](./assets/LICENSE), too.
+
+---
+
+<sub>For personal archiving only. Comply with YouTube's Terms of Service and applicable copyright laws.</sub>

@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from yubal_telegram_bot import yubal
-from yubal_telegram_bot.yubal import Info, Job, Stats, Yubal, YubalError
+from yubal_telegram_bot.yubal import Info, Job, Server, Stats, Yubal, YubalError
 
 URL = "https://music.youtube.com/watch?v=abcdEFGH-_0"
 
@@ -191,3 +191,147 @@ def test_errors(answer, message, code):
     assert message in str(error.value)
     assert len(str(error.value)) <= yubal.MAX_MESSAGE_LENGTH
     assert error.value.code == code
+
+
+# yubal-sec, the fork of Yubal with a login
+
+SEC = {"ok": True, "name": "yubal-sec", "version": "0.10.0"}
+NOT_FOUND = httpx.Response(404, json={"detail": "Not Found"})
+
+
+def identify(answers, **kwargs):
+    """Tell what a server that gives these answers, by path, is."""
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        answer = answers.get(request.url.path, NOT_FOUND)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async def run():
+        client = Yubal(
+            "http://yubal.example", transport=httpx.MockTransport(handle), **kwargs
+        )
+        try:
+            return await client.identify()
+        finally:
+            await client.close()
+
+    return asyncio.run(run()), requests
+
+
+def status(auth_enabled, authenticated):
+    return httpx.Response(
+        200,
+        json={
+            "auth_enabled": auth_enabled,
+            "password_configured": auth_enabled,
+            "authenticated": authenticated,
+            "method": "api_key" if auth_enabled and authenticated else None,
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        NOT_FOUND,
+        httpx.Response(404, text="Not Found"),
+        httpx.Response(405, json={"detail": "Method Not Allowed"}),
+        # The page of the web interface, served for the paths it does not know
+        httpx.Response(200, text="<!doctype html><title>yubal</title>"),
+        httpx.Response(200, json=[True]),
+        httpx.Response(200, json={"ok": "true"}),
+        httpx.Response(200, json={"status": "healthy"}),
+        httpx.Response(401, json={"error": "login_required", "message": "x"}),
+        httpx.Response(502, text="Bad Gateway"),
+    ],
+)
+def test_yubal_is_not_taken_for_yubal_sec(answer):
+    server, requests = identify({"/api/sec": answer})
+    assert server == Server()
+    assert not server.is_sec and not server.needs_key
+    # It is asked nothing else that it does not know.
+    assert [request.url.path for request in requests] == ["/api/sec"]
+
+
+@pytest.mark.parametrize(
+    "auth_enabled, authenticated, expected",
+    [
+        (True, True, Server(True, "0.10.0", needs_key=True, is_key_accepted=True)),
+        (True, False, Server(True, "0.10.0", needs_key=True)),
+        (False, True, Server(True, "0.10.0", is_key_accepted=True)),
+    ],
+)
+def test_yubal_sec(auth_enabled, authenticated, expected):
+    answers = {
+        "/api/sec": httpx.Response(200, json=SEC),
+        "/api/auth/status": status(auth_enabled, authenticated),
+    }
+    server, requests = identify(answers, api_key="yubal_KEY")
+    assert server == expected
+    assert [request.url.path for request in requests] == [
+        "/api/sec",
+        "/api/auth/status",
+    ]
+    assert requests[1].headers["Authorization"] == "Bearer yubal_KEY"
+
+
+def test_yubal_sec_with_an_odd_status():
+    # If it does not say, it is taken as closed: the warning is better than none.
+    server, _ = identify({"/api/sec": httpx.Response(200, json={"ok": True})})
+    assert server == Server(True, None, needs_key=True)
+
+
+def test_unreachable_while_identifying():
+    with pytest.raises(YubalError, match="cannot be reached"):
+        identify({"/api/sec": httpx.ConnectError("http://me:pass@yubal")})
+
+
+@pytest.mark.parametrize(
+    "code, text",
+    [
+        ("login_required", "asks for an API key"),
+        ("invalid_api_key", "refused the API key"),
+    ],
+)
+def test_access_errors(code, text):
+    # What yubal-sec says is for its web interface: "Log in, or send an API key."
+    answer = httpx.Response(401, json={"error": code, "message": "Log in."})
+    with pytest.raises(YubalError, match=text) as error:
+        call("get_jobs", answer=answer)
+    assert error.value.code == code
+
+
+def test_other_unauthorized_errors_are_left_alone():
+    # The cookies of YouTube expired: it is not about the API key.
+    body = {"error": "authentication_required", "message": "Upload your cookies."}
+    with pytest.raises(YubalError, match="Upload your cookies") as error:
+        call("get_jobs", answer=httpx.Response(401, json=body))
+    assert error.value.code == "authentication_required"
+
+
+def test_key_is_sent_with_every_request():
+    answer = httpx.Response(200, json={"jobs": []})
+    _, request = call("get_jobs", answer=answer, api_key="yubal_KEY")
+    assert request.headers["Authorization"] == "Bearer yubal_KEY"
+
+    _, request = call(
+        "get_jobs", answer=answer, api_key="yubal_KEY", auth=("me", "pass")
+    )
+    assert request.headers["X-API-Key"] == "yubal_KEY"
+    assert request.headers["Authorization"].startswith("Basic ")
+
+    _, request = call("get_jobs", answer=answer)
+    assert "Authorization" not in request.headers
+    assert "X-API-Key" not in request.headers
+
+
+@pytest.mark.parametrize("error", [{"code": 401}, ["login_required"], 401, None])
+def test_unauthorized_errors_of_a_reverse_proxy(error):
+    body = {"error": error, "message": "Not for you."}
+    with pytest.raises(YubalError, match="Not for you") as raised:
+        call("get_jobs", answer=httpx.Response(401, json=body))
+    assert raised.value.code is None

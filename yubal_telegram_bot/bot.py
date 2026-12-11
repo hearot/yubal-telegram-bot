@@ -43,7 +43,7 @@ from yubal_telegram_bot.links import (
     parse,
 )
 from yubal_telegram_bot.setup_bot import set_up
-from yubal_telegram_bot.yubal import Yubal, YubalError
+from yubal_telegram_bot.yubal import Server, Yubal, YubalError
 
 MAX_LINKS = 10  # for each message
 
@@ -159,10 +159,42 @@ class Bot:
 
         try:
             await self.yubal.check_health()
+            server = await self.yubal.identify()
         except YubalError as error:
             logger.warning("Yubal does not work, at least for now: %s", error)
+        else:
+            self._log_server(server)
 
         logger.info("Running as @%s.", application.bot.username)
+
+    def _log_server(self, server: Server) -> None:
+        """Tell whether the bot is going to be let in by Yubal."""
+        if not server.is_sec:
+            logger.info("Connected to Yubal.")
+            if self.yubal.has_key:
+                logger.warning(
+                    "The API key is of no use: this is Yubal, not yubal-sec."
+                )
+            return
+
+        name = f"yubal-sec {server.version}" if server.version else "yubal-sec"
+
+        if not server.needs_key:
+            logger.info("Connected to %s, which asks for no API key.", name)
+        elif server.is_key_accepted:
+            logger.info("Connected to %s with the API key.", name)
+        elif self.yubal.has_key:
+            logger.warning(
+                "%s refused the API key: create a new one in its web interface, "
+                "then set YUBAL_API_KEY.",
+                name,
+            )
+        else:
+            logger.warning(
+                "%s asks for an API key: create one in its web interface, then "
+                "set YUBAL_API_KEY.",
+                name,
+            )
 
     async def post_stop(self, _: Application) -> None:
         """Clean up."""
@@ -427,7 +459,7 @@ def main() -> None:
         sys.exit(0 if is_successful else 1)
 
     bot = Bot(
-        Yubal(config.yubal_url, config.yubal_auth),
+        Yubal(config.yubal_url, config.yubal_auth, api_key=config.yubal_api_key),
         config.allowed_users,
         config.reply_to_strangers,
         config.allow_groups,

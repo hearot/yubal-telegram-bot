@@ -21,6 +21,7 @@ DEFAULT_YUBAL_URL = "http://127.0.0.1:8000"
 MAX_BOT_NAME_LENGTH = 64
 
 TOKEN = re.compile(r"[0-9]+:[A-Za-z0-9_-]+")
+API_KEY = re.compile(r"[\x21-\x7e]+")  # what fits in an HTTP header
 USER_ID = re.compile(r"-?[0-9]{1,16}")
 
 TRUE_VALUES = {"1", "true", "yes", "on"}
@@ -35,6 +36,7 @@ class Config:
     allowed_users: frozenset[int] = field(repr=False)  # or groups, if negative
     yubal_url: str  # without the user name and the password
     yubal_auth: tuple[str, str] | None = field(default=None, repr=False)
+    yubal_api_key: str | None = field(default=None, repr=False)  # for yubal-sec
     secrets: tuple[str, ...] = field(default=(), repr=False)  # to hide in the logs
     reply_to_strangers: bool = False
     allow_groups: bool = False
@@ -53,8 +55,9 @@ def parse_config(argv: Sequence[str] | None = None) -> Config:
         prog="yubal-telegram-bot",
         description=yubal_telegram_bot.__doc__,
         epilog="The settings that are not given as options are taken from the "
-        "environment variables (BOT_TOKEN, ALLOWED_USERS, YUBAL_URL, ALLOW_GROUPS and "
-        "so on), or read from the files BOT_TOKEN_FILE and ALLOWED_USERS_FILE point to.",
+        "environment variables (BOT_TOKEN, ALLOWED_USERS, YUBAL_URL, YUBAL_API_KEY, "
+        "ALLOW_GROUPS and so on), or read from the files BOT_TOKEN_FILE, "
+        "ALLOWED_USERS_FILE and YUBAL_API_KEY_FILE point to.",
     )
     group = parser.add_mutually_exclusive_group()
     group.add_argument("-t", "--token", help="the Telegram bot token")
@@ -74,6 +77,17 @@ def parse_config(argv: Sequence[str] | None = None) -> Config:
     )
     parser.add_argument(
         "-y", "--yubal-url", help=f"the URL of Yubal (default: {DEFAULT_YUBAL_URL})"
+    )
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "-k",
+        "--yubal-api-key",
+        metavar="KEY",
+        help="the API key of yubal-sec, the fork of Yubal with a login "
+        "(by default, none: Yubal itself has no keys)",
+    )
+    group.add_argument(
+        "-K", "--yubal-api-key-file", help="a file containing the API key of yubal-sec"
     )
     parser.add_argument(
         "--reply-to-strangers",
@@ -120,6 +134,9 @@ def parse_config(argv: Sequence[str] | None = None) -> Config:
         )
         yubal_url = args.yubal_url or os.environ.get("YUBAL_URL") or DEFAULT_YUBAL_URL
         yubal_url, yubal_auth = _parse_url(yubal_url.strip())
+        yubal_api_key = _parse_api_key(
+            _get_setting("YUBAL_API_KEY", args.yubal_api_key, args.yubal_api_key_file)
+        )
         reply_to_strangers = _get_flag("REPLY_TO_STRANGERS", args.reply_to_strangers)
         allow_groups = _get_flag("ALLOW_GROUPS", args.allow_groups)
         read_group_messages = _get_flag("READ_GROUP_MESSAGES", args.read_group_messages)
@@ -137,12 +154,15 @@ def parse_config(argv: Sequence[str] | None = None) -> Config:
 
     if yubal_auth and yubal_auth[1]:
         secrets.append(yubal_auth[1])
+    if yubal_api_key:
+        secrets.append(yubal_api_key)
 
     return Config(
         token,
         allowed_users,
         yubal_url,
         yubal_auth,
+        yubal_api_key,
         tuple(secrets),
         reply_to_strangers,
         allow_groups,
@@ -178,6 +198,19 @@ def _parse_token(text: str) -> str:
         raise _ConfigError("no bot token given: use --token, --token-file or BOT_TOKEN")
     if not TOKEN.fullmatch(text):
         raise _ConfigError("the bot token is not valid: copy it from @BotFather")
+
+    return text
+
+
+def _parse_api_key(text: str) -> str | None:
+    """Check the API key of yubal-sec, which Yubal does not need."""
+    if not text:
+        return None
+    if not API_KEY.fullmatch(text):
+        raise _ConfigError(
+            "the API key of Yubal is not valid: it is a single word, as created "
+            "by yubal-sec"
+        )
 
     return text
 

@@ -49,6 +49,17 @@ in
       '';
     };
 
+    yubalApiKeyFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.externalPath;
+      default = null;
+      example = "/run/secrets/yubal-telegram-bot-api-key";
+      description = ''
+        File containing the API key of yubal-sec, the fork of Yubal with a
+        login. Yubal itself needs none. It is read by systemd, like the one of
+        the token.
+      '';
+    };
+
     replyToStrangers = lib.mkOption {
       type = lib.types.bool;
       default = false;
@@ -86,6 +97,9 @@ in
         YUBAL_URL = cfg.yubalUrl;
         REPLY_TO_STRANGERS = lib.boolToString cfg.replyToStrangers;
         ALLOW_GROUPS = lib.boolToString cfg.allowGroups;
+      }
+      // lib.optionalAttrs (cfg.yubalApiKeyFile != null) {
+        YUBAL_API_KEY_FILE = "%d/api-key";
       };
 
       serviceConfig = {
@@ -93,7 +107,8 @@ in
         LoadCredential = [
           "token:${cfg.tokenFile}"
           "users:${cfg.allowedUsersFile}"
-        ];
+        ]
+        ++ lib.optional (cfg.yubalApiKeyFile != null) "api-key:${cfg.yubalApiKeyFile}";
         Restart = "on-failure";
         RestartSec = 10;
 

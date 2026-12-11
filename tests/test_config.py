@@ -12,6 +12,8 @@ VARIABLES = {
     "ALLOWED_USERS",
     "ALLOWED_USERS_FILE",
     "YUBAL_URL",
+    "YUBAL_API_KEY",
+    "YUBAL_API_KEY_FILE",
     "REPLY_TO_STRANGERS",
     "ALLOW_GROUPS",
     "READ_GROUP_MESSAGES",
@@ -24,6 +26,7 @@ ENV = {"BOT_TOKEN": "1:ENV", "ALLOWED_USERS": "7"}
 @pytest.fixture
 def load(monkeypatch, tmp_path):
     (tmp_path / "token").write_text("1:FILE\n")
+    (tmp_path / "key").write_text("yubal_FILE\n")
     (tmp_path / "users").write_text("﻿# Us\n11 # me\n22,33\n", encoding="utf-8")
     (tmp_path / "empty").write_text("# 11\n")
     (tmp_path / "binary").write_bytes(b"\xff\xfe\x00")
@@ -193,3 +196,61 @@ def test_url_is_used_properly(load):
     yubal = Yubal(config.yubal_url, config.yubal_auth)
     request = yubal.client.build_request("GET", "/api/jobs")
     assert request.url == httpx.URL("https://x.example/y/api/jobs")
+
+
+def test_api_key(load):
+    assert load(**ENV).yubal_api_key is None
+    assert load(**ENV, YUBAL_API_KEY=" ").yubal_api_key is None
+    assert load(**ENV, YUBAL_API_KEY=" yubal_ENV\n").yubal_api_key == "yubal_ENV"
+    assert load(**ENV, YUBAL_API_KEY_FILE="{dir}/key").yubal_api_key == "yubal_FILE"
+
+    # Options come before the environment, and values before files.
+    env = {**ENV, "YUBAL_API_KEY": "yubal_ENV", "YUBAL_API_KEY_FILE": "{dir}/key"}
+    assert load(**env).yubal_api_key == "yubal_ENV"
+    assert load(["-k", "yubal_OPTION"], **env).yubal_api_key == "yubal_OPTION"
+    assert load(["-K", "{dir}/key"], **env).yubal_api_key == "yubal_FILE"
+    assert load(["--yubal-api-key", "x"], **env).yubal_api_key == "x"
+
+
+@pytest.mark.parametrize(
+    "argv, env",
+    [
+        ((), {"YUBAL_API_KEY": "two words"}),
+        ((), {"YUBAL_API_KEY": "chiave-è"}),
+        ((), {"YUBAL_API_KEY_FILE": "{dir}/missing"}),
+        ((), {"YUBAL_API_KEY_FILE": "{dir}/binary"}),
+        (("-k", "x", "-K", "{dir}/key"), {}),
+    ],
+)
+def test_wrong_api_key(load, capsys, argv, env):
+    with pytest.raises(SystemExit):
+        load(argv, **ENV, **env)
+
+    assert "two words" not in capsys.readouterr().err
+
+
+def test_api_key_is_a_secret(load):
+    config = load(**ENV, YUBAL_API_KEY="yubal_SECRET")
+    assert "yubal_SECRET" in config.secrets
+    assert "yubal_SECRET" not in repr(config)
+
+
+def test_api_key_is_sent(load):
+    config = load(**ENV, YUBAL_API_KEY="yubal_KEY")
+    yubal = Yubal(config.yubal_url, config.yubal_auth, api_key=config.yubal_api_key)
+    request = yubal.client.build_request("GET", "/api/jobs")
+    assert request.headers["Authorization"] == "Bearer yubal_KEY"
+    assert "X-API-Key" not in request.headers
+
+    # The password of a reverse proxy takes "Authorization" for itself.
+    config = load(**ENV, YUBAL_API_KEY="yubal_KEY", YUBAL_URL="http://me:pass@x")
+    yubal = Yubal(config.yubal_url, config.yubal_auth, api_key=config.yubal_api_key)
+    assert yubal.client.headers["X-API-Key"] == "yubal_KEY"
+    assert "Authorization" not in yubal.client.headers
+    assert yubal.client.auth is not None
+
+    # Yubal itself: nothing more than before is sent.
+    config = load(**ENV)
+    yubal = Yubal(config.yubal_url, config.yubal_auth, api_key=config.yubal_api_key)
+    headers = yubal.client.build_request("GET", "/api/jobs").headers
+    assert "Authorization" not in headers and "X-API-Key" not in headers

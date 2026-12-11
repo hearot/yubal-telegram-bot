@@ -21,6 +21,12 @@ FINAL_STATUSES = {"completed", "failed", "cancelled"}
 
 UNREACHABLE_TEXT = "Yubal cannot be reached."
 UNEXPECTED_TEXT = "Yubal gave an unexpected answer."
+# yubal-sec, the fork of Yubal with a login, answers with these codes. What it
+# says along with them is meant for the browser, not for who writes to a bot.
+ACCESS_TEXTS = {
+    "login_required": "Yubal asks for an API key, and the bot has none.",
+    "invalid_api_key": "Yubal refused the API key of the bot.",
+}
 
 
 class YubalError(Exception):
@@ -32,6 +38,16 @@ class YubalError(Exception):
     def __init__(self, message: str, code: str | None = None) -> None:
         super().__init__(message)
         self.code = code
+
+
+@dataclass(frozen=True)
+class Server:
+    """What is at the URL of Yubal: Yubal itself, or yubal-sec."""
+
+    is_sec: bool = False
+    version: str | None = None  # of yubal-sec
+    needs_key: bool = False  # Otherwise, everyone that reaches it may use it.
+    is_key_accepted: bool = False
 
 
 @dataclass(frozen=True)
@@ -78,9 +94,23 @@ class Yubal:
         url: str,
         auth: tuple[str, str] | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        api_key: str | None = None,
     ) -> None:
+        headers = {}
+
+        if api_key and auth:
+            # "Authorization" is taken by the password of the reverse proxy.
+            headers["X-API-Key"] = api_key
+        elif api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        self.has_key = bool(api_key)
         self.client = httpx.AsyncClient(
-            base_url=url, auth=auth, transport=transport, timeout=TIMEOUT
+            base_url=url,
+            auth=auth,
+            headers=headers,
+            transport=transport,
+            timeout=TIMEOUT,
         )
 
     async def close(self) -> None:
@@ -89,6 +119,27 @@ class Yubal:
     async def check_health(self) -> None:
         """Raise an exception if Yubal does not work."""
         await self._request("GET", "/api/health")
+
+    async def identify(self) -> Server:
+        """Tell Yubal from yubal-sec, and whether the API key works.
+
+        Yubal does not know the requests made here: whatever it answers to
+        them, other than what yubal-sec does, means that it is Yubal.
+        """
+        answer = await self._probe("/api/sec")
+
+        if not answer or answer.get("ok") is not True:
+            return Server()
+
+        version = answer.get("version")
+        status = await self._probe("/api/auth/status") or {}
+
+        return Server(
+            is_sec=True,
+            version=version if isinstance(version, str) else None,
+            needs_key=status.get("auth_enabled") is not False,
+            is_key_accepted=status.get("authenticated") is True,
+        )
 
     async def get_info(self, url: str) -> Info:
         """Get the title of a link, and so on."""
@@ -129,6 +180,15 @@ class Yubal:
         await self._request(
             "POST", "/api/subscriptions", json={"url": url}, timeout=YOUTUBE_TIMEOUT
         )
+
+    async def _probe(self, path: str) -> dict[str, Any] | None:
+        """Get what is at a path, or None if it is an error or not an object."""
+        try:
+            return await self._request("GET", path)
+        except YubalError as error:
+            if str(error) == UNREACHABLE_TEXT:
+                raise
+            return None
 
     async def _request(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
         try:
@@ -208,6 +268,10 @@ def _parse_error(status_code: int, data: Any) -> YubalError:
         elif not message:
             message = detail
 
+    if not isinstance(code, str):  # from something else than Yubal
+        code = None
+    if status_code == 401 and code in ACCESS_TEXTS:
+        message = ACCESS_TEXTS[code]
     if not isinstance(message, str) or not message:
         message = f"Yubal answered with the HTTP error {status_code}."
 

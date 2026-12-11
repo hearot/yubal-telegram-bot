@@ -128,7 +128,11 @@ class FakeYubal:
             url = json.loads(request.content)["url"]
         self.calls.append((key, url) if url else key)
 
-        answer = self.answers[key]
+        if key in ("GET /api/sec", "GET /api/auth/status"):
+            # Yubal does not know them; yubal-sec does, if the test makes it one.
+            answer = self.answers.get(key, (404, {"detail": "Not Found"}))
+        else:
+            answer = self.answers[key]
         await asyncio.sleep(0.01)  # as it would happen with the network
         if isinstance(answer, Exception):
             raise answer
@@ -1082,6 +1086,41 @@ def test_post_init(is_healthy, caplog):
     assert messages.count("Running as @example_bot.") == 1
     assert ("Yubal cannot be reached" in caplog.text) != is_healthy
     assert "pass" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "sec, status, has_key, level, text",
+    [
+        (None, None, False, "INFO", "Connected to Yubal."),
+        (None, None, True, "WARNING", "this is Yubal, not yubal-sec"),
+        (True, (False, True), False, "INFO", "which asks for no API key"),
+        (True, (True, True), True, "INFO", "yubal-sec 0.10.0 with the API key"),
+        (True, (True, False), True, "WARNING", "refused the API key"),
+        (True, (True, False), False, "WARNING", "asks for an API key"),
+    ],
+)
+def test_post_init_tells_yubal_from_yubal_sec(
+    sec, status, has_key, level, text, caplog
+):
+    async def scenario(world):
+        if sec:
+            world.yubal.answers["GET /api/sec"] = (
+                200,
+                {"ok": True, "name": "yubal-sec", "version": "0.10.0"},
+            )
+            world.yubal.answers["GET /api/auth/status"] = (
+                200,
+                {"auth_enabled": status[0], "authenticated": status[1]},
+            )
+        world.bot.yubal.has_key = has_key
+        await world.bot.post_init(world.application)
+        await world.bot.post_stop(world.application)
+
+    caplog.set_level(logging.INFO)
+    run(scenario)
+    records = [record for record in caplog.records if text in record.message]
+    assert [record.levelname for record in records] == [level]
+    assert "yubal_KEY" not in caplog.text
 
 
 # Setup
