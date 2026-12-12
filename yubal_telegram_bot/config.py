@@ -27,6 +27,13 @@ USER_ID = re.compile(r"-?[0-9]{1,16}")
 TRUE_VALUES = {"1", "true", "yes", "on"}
 FALSE_VALUES = {"", "0", "false", "no", "off"}
 
+# The values of BOT_PHOTO that are not paths: the logo that suits the server,
+# or the one of Yubal or of yubal-sec.
+PHOTO_DEFAULT = "default"
+PHOTO_YUBAL = "yubal"
+PHOTO_YUBAL_SEC = "yubal-sec"
+PHOTO_KEYWORDS = {PHOTO_DEFAULT, PHOTO_YUBAL, PHOTO_YUBAL_SEC}
+
 
 @dataclass(frozen=True)
 class Config:
@@ -42,7 +49,7 @@ class Config:
     allow_groups: bool = False
     read_group_messages: bool = False
     bot_name: str | None = None  # None means that it is left as it is.
-    bot_photo: str | None = None  # The same.
+    bot_photo: str | None = None  # The same. It is a path, or one of PHOTO_KEYWORDS.
     setup_bot: bool = False
 
 
@@ -111,9 +118,10 @@ def parse_config(argv: Sequence[str] | None = None) -> Config:
     )
     parser.add_argument(
         "--bot-photo",
-        metavar="FILE",
-        help="with --setup-bot, a JPEG image for the bot (by default, its photo is "
-        "not changed)",
+        metavar="PHOTO",
+        help="with --setup-bot, a JPEG image for the bot, or the logo of 'yubal', "
+        "of 'yubal-sec' or, with 'default', of the one at the URL of Yubal (by "
+        "default, its photo is not changed)",
     )
     parser.add_argument(
         "--setup-bot",
@@ -142,6 +150,9 @@ def parse_config(argv: Sequence[str] | None = None) -> Config:
         read_group_messages = _get_flag("READ_GROUP_MESSAGES", args.read_group_messages)
         bot_name = _get_optional("BOT_NAME", args.bot_name)
         bot_photo = _get_optional("BOT_PHOTO", args.bot_photo)
+
+        if bot_photo and bot_photo.lower() in PHOTO_KEYWORDS:
+            bot_photo = bot_photo.lower()
 
         if bot_name and len(bot_name) > MAX_BOT_NAME_LENGTH:
             raise _ConfigError(

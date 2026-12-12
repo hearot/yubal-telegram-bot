@@ -93,7 +93,12 @@ class FakeTelegram(BaseRequest):
         if endpoint == "getMe":
             return 200, json.dumps({"ok": True, "result": BOT}).encode()
 
-        self.calls.append((endpoint, request_data.parameters))
+        parameters = request_data.parameters
+        if request_data.multipart_data:
+            # The files, such as a photo, are sent apart from the parameters.
+            uploads = [file[1] for file in request_data.multipart_data.values()]
+            parameters = {**parameters, "uploads": uploads}
+        self.calls.append((endpoint, parameters))
 
         if self.errors.get(endpoint):
             error = self.errors[endpoint].pop(0)
@@ -1126,17 +1131,36 @@ def test_post_init_tells_yubal_from_yubal_sec(
 # Setup
 
 
-def run_setup(errors=None, **settings):
+def run_setup(errors=None, server=None, **settings):
+    """Set up the bot. If a server is given, it is a FakeYubal the setup may ask."""
+
     async def start():
         request = FakeTelegram()
         request.errors = errors or {}
         config = Config("2:TOKEN", frozenset({1, GROUP_ID}), "http://yubal", **settings)
+        client = None
+        if server:
+            transport = httpx.MockTransport(server)
+            client = Yubal("http://yubal", transport=transport)
         async with telegram.Bot(
             "2:TOKEN", request=request, get_updates_request=FakeTelegram()
         ) as bot:
-            return await set_up(bot, config), request.calls
+            try:
+                return await set_up(bot, config, client), request.calls
+            finally:
+                if client:
+                    await client.close()
 
     return asyncio.run(start())
+
+
+def sent_photo(calls):
+    """The bytes of the photo sent to Telegram, if any."""
+    for endpoint, parameters in calls:
+        if endpoint == "setMyProfilePhoto":
+            [photo] = parameters["uploads"]
+            return photo
+    return None
 
 
 def test_setup_by_default():
@@ -1197,6 +1221,83 @@ def test_setup_with_a_new_name_and_the_logo_of_yubal():
     assert is_successful
     assert ("setMyName", {"name": "yubal"}) in calls
     assert "setMyProfilePhoto" in [endpoint for endpoint, _ in calls]
+
+
+@pytest.mark.parametrize("is_sec", [False, True])
+def test_setup_with_the_default_logo(is_sec, caplog):
+    server = FakeYubal()
+    if is_sec:
+        server.answers["GET /api/sec"] = (200, {"ok": True, "name": "yubal-sec"})
+        # It asks for a key, but tells what it is all the same.
+        server.answers["GET /api/auth/status"] = (
+            200,
+            {"auth_enabled": True, "authenticated": False},
+        )
+    caplog.set_level(logging.INFO)
+    is_successful, calls = run_setup(server=server, bot_photo="default")
+    assert is_successful
+    assert server.calls[:2] == ["GET /api/health", "GET /api/sec"]
+    logo = "logo-sec.jpg" if is_sec else "logo.jpg"
+    assert sent_photo(calls) == Path(bot_module.__file__).with_name(logo).read_bytes()
+    assert f"The server is {'yubal-sec' if is_sec else 'Yubal'}" in caplog.text
+
+
+@pytest.mark.parametrize("name", ["yubal", "yubal-sec"])
+def test_setup_with_a_chosen_logo(name):
+    server = FakeYubal()
+    is_successful, calls = run_setup(server=server, bot_photo=name)
+    assert is_successful
+    assert server.calls == []  # It is not asked.
+    logo = "logo-sec.jpg" if name == "yubal-sec" else "logo.jpg"
+    assert sent_photo(calls) == Path(bot_module.__file__).with_name(logo).read_bytes()
+
+
+def test_setup_with_the_default_logo_and_no_yubal(caplog):
+    server = FakeYubal()
+    server.answers["GET /api/health"] = httpx.ConnectError("http://yubal")
+    is_successful, calls = run_setup(server=server, bot_photo="default")
+    assert not is_successful
+    assert "The photo could not be updated: the logo cannot be chosen" in caplog.text
+    endpoints = [endpoint for endpoint, _ in calls]
+    assert "setMyProfilePhoto" not in endpoints
+    assert "setMyCommands" in endpoints
+
+
+@pytest.mark.parametrize(
+    "photo, asks_yubal",
+    [(None, False), ("default", True), ("yubal-sec", False), ("x.jpg", False)],
+)
+def test_yubal_is_asked_only_for_the_default_logo(photo, asks_yubal, monkeypatch):
+    clients = []
+
+    class FakeBot:
+        def __init__(self, token):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+    async def fake_set_up(bot, config, yubal=None):
+        clients.append(yubal)
+        return True
+
+    monkeypatch.setattr(bot_module.telegram, "Bot", FakeBot)
+    monkeypatch.setattr(bot_module, "set_up", fake_set_up)
+    config = Config("2:TOKEN", frozenset({1}), "http://yubal", bot_photo=photo)
+    assert asyncio.run(bot_module.run_setup(config))
+    [client] = clients
+    assert (client is not None) is asks_yubal
+    if client:
+        assert client.client.is_closed
+
+
+@pytest.mark.parametrize("name", ["logo.jpg", "logo-sec.jpg"])
+def test_logos_are_jpegs(name):
+    logo = Path(bot_module.__file__).with_name(name).read_bytes()
+    assert logo.startswith(b"\xff\xd8\xff")
 
 
 def test_setup_errors():

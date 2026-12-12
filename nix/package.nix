@@ -20,6 +20,7 @@ python3Packages.buildPythonApplication {
       (lib.fileset.fileFilter (file: file.hasExt "py") ../tests)
       (lib.fileset.fileFilter (file: file.hasExt "py") ../yubal_telegram_bot)
       ../yubal_telegram_bot/logo.jpg
+      ../yubal_telegram_bot/logo-sec.jpg
     ];
   };
 

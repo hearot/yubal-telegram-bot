@@ -32,7 +32,7 @@ from telegram.ext import (
 )
 
 from yubal_telegram_bot import cards
-from yubal_telegram_bot.config import Config, parse_config
+from yubal_telegram_bot.config import PHOTO_DEFAULT, Config, parse_config
 from yubal_telegram_bot.follower import Follower, Key, edit, get_key
 from yubal_telegram_bot.links import (
     PLAYLIST,
@@ -430,8 +430,18 @@ class Bot:
 
 async def run_setup(config: Config) -> bool:
     """Set up the bot on Telegram, then return whether everything went well."""
-    async with telegram.Bot(config.token) as bot:
-        return await set_up(bot, config)
+    # Yubal is only asked which logo suits it.
+    yubal = None
+
+    if config.bot_photo == PHOTO_DEFAULT:
+        yubal = Yubal(config.yubal_url, config.yubal_auth, api_key=config.yubal_api_key)
+
+    try:
+        async with telegram.Bot(config.token) as bot:
+            return await set_up(bot, config, yubal)
+    finally:
+        if yubal:
+            await yubal.close()
 
 
 def main() -> None:

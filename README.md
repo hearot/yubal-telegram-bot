@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./assets/logo.svg" alt="" width="128" height="128">
+<img src="./assets/logo.svg" alt="" width="128" height="128">&nbsp;&nbsp;&nbsp;<img src="./assets/logo-sec.svg" alt="" width="128" height="128">
 
 <h1>yubal-telegram-bot</h1>
 
@@ -170,7 +170,7 @@ To take the access away from the bot, revoke its key in the web interface of yub
 | `--allow-groups` | `ALLOW_GROUPS` | Whether the bot works in [groups](#groups): `true` or `false` (by default, `false`) |
 | `--read-group-messages` | `READ_GROUP_MESSAGES` | Whether the bot sees all the messages in groups: `true` or `false` (by default, `false`) |
 | `--bot-name` | `BOT_NAME` | The name of the bot, such as `yubal`. If it is empty or `false`, as by default, the name is not changed |
-| `--bot-photo` | `BOT_PHOTO` | The path of a JPEG image for the bot, such as `yubal_telegram_bot/logo.jpg`, the logo of Yubal. If it is empty or `false`, as by default, the photo is not changed |
+| `--bot-photo` | `BOT_PHOTO` | The photo of the bot: `default` for the logo of the server it talks to, `yubal` or `yubal-sec` for the logo of either, or the path of a JPEG image. If it is empty or `false`, as by default, the photo is not changed |
 | `--setup-bot` | | Set up the bot on Telegram, then exit: see [below](#setting-up-the-bot-on-telegram) |
 
 Command-line options take precedence over environment variables, and values take precedence over files. Other users of the same machine can see command-line options, so prefer the variables or a file on a shared server.
@@ -190,7 +190,9 @@ This updates the name of the bot and its photo, if they are set, whether it can 
 
 Only the allowed users and groups see the list of commands, and only if they have already started the bot, or added it.
 
-With Docker, a photo other than the logo of Yubal has to be made available in the container:
+With `BOT_PHOTO` set to `default`, the bot asks the server whether it is Yubal or yubal-sec, then uses its logo: the teal one or the purple one. If the server cannot be reached, the photo is not changed. `yubal` and `yubal-sec` choose a logo without asking.
+
+With Docker, a photo other than the logos has to be made available in the container:
 
 ```sh
 docker compose run --rm -v "$PWD/photo.jpg:/photo.jpg:ro" -e BOT_PHOTO=/photo.jpg bot --setup-bot
@@ -228,7 +230,7 @@ The Nix package takes the dependencies from nixpkgs: update them using `nix flak
 
 ## 📄 License
 
-Released under the [MIT License](./LICENSE). The logo is the one of [Yubal](https://github.com/guillevc/yubal), created by Guillermo Alfonso Varela Chouciño and released under the [MIT License](./assets/LICENSE), too.
+Released under the [MIT License](./LICENSE). The logo is the one of [Yubal](https://github.com/guillevc/yubal), created by Guillermo Alfonso Varela Chouciño and released under the [MIT License](./assets/LICENSE), too; the one of [yubal-sec](https://github.com/hearot/yubal-sec) is the same, in another color.
 
 ---
 

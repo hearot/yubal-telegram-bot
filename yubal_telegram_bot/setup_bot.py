@@ -5,13 +5,20 @@
 
 """Set up the profile of the bot on Telegram, as it could be done with @BotFather."""
 
+import functools
 import logging
 from pathlib import Path
 
 from telegram import Bot, BotCommandScopeChat, InputProfilePhotoStatic
 from telegram.error import BadRequest, Forbidden, TelegramError
 
-from yubal_telegram_bot.config import Config
+from yubal_telegram_bot.config import (
+    PHOTO_DEFAULT,
+    PHOTO_YUBAL,
+    PHOTO_YUBAL_SEC,
+    Config,
+)
+from yubal_telegram_bot.yubal import Yubal, YubalError
 
 COMMANDS = [
     ("queue", "Show the downloads"),
@@ -21,6 +28,10 @@ COMMANDS = [
 ]
 
 JPEG_SIGNATURE = b"\xff\xd8\xff"
+LOGOS = {
+    PHOTO_YUBAL: Path(__file__).with_name("logo.jpg"),
+    PHOTO_YUBAL_SEC: Path(__file__).with_name("logo-sec.jpg"),
+}
 UPLOAD_TIMEOUT = 60  # in seconds
 
 logger = logging.getLogger("yubal-telegram-bot")
@@ -30,16 +41,17 @@ class SetupError(Exception):
     """A part of the setup cannot be done."""
 
 
-async def set_up(bot: Bot, config: Config) -> bool:
+async def set_up(bot: Bot, config: Config, yubal: Yubal | None = None) -> bool:
     """Set up the bot, then return whether everything went well.
 
+    Yubal is only asked for when the photo is the logo that suits it.
     A problem with a part of the setup does not prevent the other ones.
     """
     steps = {"group settings": _set_groups, "commands": _set_commands}
     if config.bot_name:
         steps["name"] = _set_name
     if config.bot_photo:
-        steps["photo"] = _set_photo
+        steps["photo"] = functools.partial(_set_photo, yubal=yubal)
     is_successful = True
 
     for what, step in steps.items():
@@ -60,9 +72,14 @@ async def _set_name(bot: Bot, config: Config) -> None:
         await bot.set_my_name(config.bot_name)
 
 
-async def _set_photo(bot: Bot, config: Config) -> None:
+async def _set_photo(bot: Bot, config: Config, yubal: Yubal | None) -> None:
+    choice = config.bot_photo
+
+    if choice == PHOTO_DEFAULT:
+        choice = await _choose_logo(yubal)
+
     try:
-        photo = Path(config.bot_photo).read_bytes()
+        photo = Path(LOGOS.get(choice, choice)).read_bytes()
     except (OSError, ValueError) as error:
         reason = getattr(error, "strerror", None) or "its path is not valid"
         raise SetupError(f"the image cannot be read: {reason}") from None
@@ -75,6 +92,23 @@ async def _set_photo(bot: Bot, config: Config) -> None:
         read_timeout=UPLOAD_TIMEOUT,
         write_timeout=UPLOAD_TIMEOUT,
     )
+
+
+async def _choose_logo(yubal: Yubal | None) -> str:
+    """Choose the logo of Yubal or the one of yubal-sec, as the server is."""
+    if yubal is None:
+        raise SetupError("the logo cannot be chosen without asking Yubal")
+
+    try:
+        await yubal.check_health()
+        server = await yubal.identify()
+    except YubalError as error:
+        raise SetupError(f"the logo cannot be chosen: {error}") from None
+
+    logger.info(
+        "The server is %s: its logo is used.", "yubal-sec" if server.is_sec else "Yubal"
+    )
+    return PHOTO_YUBAL_SEC if server.is_sec else PHOTO_YUBAL
 
 
 async def _set_groups(bot: Bot, config: Config) -> None:

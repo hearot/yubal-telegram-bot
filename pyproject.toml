@@ -30,6 +30,9 @@ dev = [
 [tool.setuptools]
 packages = ["yubal_telegram_bot"]
 
+[tool.setuptools.package-data]
+yubal_telegram_bot = ["*.jpg"]
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]

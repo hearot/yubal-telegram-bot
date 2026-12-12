@@ -184,6 +184,21 @@ def test_profile(load):
     assert (config.bot_name, config.bot_photo) == ("You", "y")
 
 
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("default", "default"),
+        (" Default ", "default"),
+        ("yubal", "yubal"),
+        ("YUBAL-SEC", "yubal-sec"),
+        ("./yubal", "./yubal"),  # a file named so
+        ("Logo.JPG", "Logo.JPG"),
+    ],
+)
+def test_photo_keywords(load, value, expected):
+    assert load(**ENV, BOT_PHOTO=value).bot_photo == expected
+
+
 def test_secrets(load):
     config = load(**ENV, YUBAL_URL="https://me:PASSWORD@x.example")
     assert set(config.secrets) == {"1:ENV", "PASSWORD"}
