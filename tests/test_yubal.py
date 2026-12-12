@@ -11,7 +11,7 @@ from yubal_telegram_bot.yubal import Info, Job, Server, Stats, Yubal, YubalError
 
 URL = "https://music.youtube.com/watch?v=abcdEFGH-_0"
 
-# Taken from Yubal 0.10.0.
+# Taken from Yubal 0.11.0.
 INFO = {
     "title": "A COLD PLAY",
     "artist": "The Kid LAROI",
@@ -195,7 +195,7 @@ def test_errors(answer, message, code):
 
 # yubal-sec, the fork of Yubal with a login
 
-SEC = {"ok": True, "name": "yubal-sec", "version": "0.10.0"}
+SEC = {"ok": True, "name": "yubal-sec", "version": "0.11.0"}
 NOT_FOUND = httpx.Response(404, json={"detail": "Not Found"})
 
 
@@ -260,9 +260,9 @@ def test_yubal_is_not_taken_for_yubal_sec(answer):
 @pytest.mark.parametrize(
     "auth_enabled, authenticated, expected",
     [
-        (True, True, Server(True, "0.10.0", needs_key=True, is_key_accepted=True)),
-        (True, False, Server(True, "0.10.0", needs_key=True)),
-        (False, True, Server(True, "0.10.0", is_key_accepted=True)),
+        (True, True, Server(True, "0.11.0", needs_key=True, is_key_accepted=True)),
+        (True, False, Server(True, "0.11.0", needs_key=True)),
+        (False, True, Server(True, "0.11.0", is_key_accepted=True)),
     ],
 )
 def test_yubal_sec(auth_enabled, authenticated, expected):

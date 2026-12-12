@@ -17,7 +17,7 @@
 The bot works with Yubal and with [yubal-sec](https://github.com/hearot/yubal-sec), its fork with a login and API keys, in the same way: it finds out by itself which one it is talking to.
 
 > [!NOTE]
-> This is an unofficial project, not affiliated with Yubal. It was made for Yubal 0.10.0.
+> This is an unofficial project, not affiliated with Yubal. It was made for Yubal 0.11.0 and yubal-sec v0.11.0-sec.
 
 | You send | You get |
 | --- | --- |
@@ -139,7 +139,7 @@ python -m yubal_telegram_bot --token "your token" --allowed-users "your ID"
    sudo yubal-api keys create "telegram bot"                       # On NixOS
    ```
 
-   The key, which starts with `yubal_`, is shown only once.
+   The key, which starts with `yubal_`, is shown only once. A key chosen by you works, too: one of those set in the `YUBAL_API_KEY` of yubal-sec, 32 characters or more, or in its `auth.apiKeyFile` on NixOS.
 
 2. Give it to the bot in one of these ways, then restart it:
 
@@ -153,7 +153,9 @@ When it starts, the bot says in its logs what it found: Yubal, yubal-sec that ac
 
 Nothing has to be set for Yubal itself, nor for yubal-sec when its login is turned off (`YUBAL_AUTH=off`): leave the key empty. To tell the two apart, the bot asks for `/api/sec`, which only yubal-sec answers to. The key is sent to the URL of Yubal and nowhere else, as an `Authorization: Bearer` header, or as `X-API-Key` when the URL has the credentials of a reverse proxy in it. It is never written in the logs.
 
-To take the access away from the bot, revoke its key in the web interface of yubal-sec.
+If yubal-sec only answers to some names (`YUBAL_ALLOWED_HOSTS`), add the one in the URL of the bot to them: `yubal`, with Docker Compose. Without a login and without that list, it only answers to IP addresses and to names without dots, such as `yubal`.
+
+To take the access away from the bot, revoke its key in the web interface of yubal-sec or, if you chose it, remove it from the settings of yubal-sec.
 
 ## ⚙️ Configuration
 

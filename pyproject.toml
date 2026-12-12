@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "yubal-telegram-bot"
-version = "1.0.0"
+version = "1.1.0"
 description = "Send YouTube Music links to a self-hosted Yubal server through a Telegram bot"
 readme = "README.md"
 license = "MIT"

@@ -1099,7 +1099,7 @@ def test_post_init(is_healthy, caplog):
         (None, None, False, "INFO", "Connected to Yubal."),
         (None, None, True, "WARNING", "this is Yubal, not yubal-sec"),
         (True, (False, True), False, "INFO", "which asks for no API key"),
-        (True, (True, True), True, "INFO", "yubal-sec 0.10.0 with the API key"),
+        (True, (True, True), True, "INFO", "yubal-sec 0.11.0 with the API key"),
         (True, (True, False), True, "WARNING", "refused the API key"),
         (True, (True, False), False, "WARNING", "asks for an API key"),
     ],
@@ -1111,7 +1111,7 @@ def test_post_init_tells_yubal_from_yubal_sec(
         if sec:
             world.yubal.answers["GET /api/sec"] = (
                 200,
-                {"ok": True, "name": "yubal-sec", "version": "0.10.0"},
+                {"ok": True, "name": "yubal-sec", "version": "0.11.0"},
             )
             world.yubal.answers["GET /api/auth/status"] = (
                 200,
