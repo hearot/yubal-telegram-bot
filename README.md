@@ -8,16 +8,21 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/hearot/yubal-telegram-bot/ci.yml?branch=master&style=flat-square&label=CI)](https://github.com/hearot/yubal-telegram-bot/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-3aa99f?style=flat-square)](./LICENSE)
 
-[Usage](#-usage) · [Self-hosting](#-self-hosting) · [yubal-sec](#-yubal-sec) · [Configuration](#%EF%B8%8F-configuration) · [Development](#%EF%B8%8F-development)
+[Usage](#-usage) · [Navidrome](#navidrome) · [Self-hosting](#-self-hosting) · [yubal-sec](#-yubal-sec) · [Configuration](#%EF%B8%8F-configuration) · [Development](#%EF%B8%8F-development)
 
 </div>
 
-[Yubal](https://github.com/guillevc/yubal) is a self-hosted YouTube Music downloader. Send a link to this bot, and Yubal downloads it into your library. The files stay there: they are **not** sent to Telegram.
+[Yubal](https://github.com/guillevc/yubal) is a self-hosted YouTube Music downloader. Send a link to this bot, and Yubal downloads it into your library. The music stays on your server. Telegram receives progress updates.
 
-The bot works with Yubal and with [yubal-sec](https://github.com/hearot/yubal-sec), its fork with a login and API keys, in the same way: it finds out by itself which one it is talking to.
+This unofficial bot supports Yubal 0.11.0 and [yubal-sec v0.11.0-sec.1](https://github.com/hearot/yubal-sec). It detects the server and its features automatically.
 
-> [!NOTE]
-> This is an unofficial project, not affiliated with Yubal. It was made for Yubal 0.11.0 and yubal-sec v0.11.0-sec.
+| Setup | What you can do |
+| --- | --- |
+| Yubal 0.11.0 | Download music, follow the queue and subscribe to playlists. |
+| yubal-sec v0.11.0-sec.1 | Also use a restricted bot key, check library statistics and retry failed tracks. |
+| yubal-sec with [Navidrome](#navidrome) | Choose smart playlists per subscription. With the optional worker, follow scans, request a rescan and open verified playlists. |
+
+**Upgrading from 1.x?** [Set up administrators](#administrators) to keep using `/clear` and `/stopall`.
 
 | You send | You get |
 | --- | --- |
@@ -31,10 +36,50 @@ Links from YouTube (`youtube.com`, `youtu.be`) and YouTube Music work the same w
 ## ✨ Usage
 
 - **Download**: send up to 10 links in a message, then tap **⬇️ Download** on the cards you get. The card follows the download, and **⏹ Stop** stops it.
-- **Subscribe**: tap **🔔 Subscribe** on the card of a playlist. From then on, Yubal downloads its new tracks, too.
-- **Look at the queue**: send `/queue` to see the downloads of Yubal.
-- **Clear the queue**: send `/clear` to remove the ended downloads from the list. The files stay in your library.
-- **Stop everything**: send `/stopall`, then confirm, to stop all the downloads, including the ones started by others.
+- Tap **🔔 Subscribe** to keep a playlist up to date. **Subscribe + download** also queues a download immediately, including for an existing subscription.
+- Use `/queue` for current and recent downloads. `/status` checks Yubal, refreshes the list of supported features, and shows library scanning when available.
+- With yubal-sec, `/library` shows tracks, albums, artists, missing files and tracks without lyrics or covers. The counts come from yubal-sec’s local index, which grows as you download music and sync subscriptions. A Navidrome scan leaves those counts unchanged.
+- With yubal-sec, **Retry failed** starts a new job for just the retryable tracks. Use `/retry` to choose from the ten most recent retryable downloads, or `/retry ID` with a known job ID.
+
+Cards distinguish a partial download from a complete one. They report whether Yubal preserved an existing playlist, what changed in the library and whether the import was scanned or verified. A completed scan alone does not confirm the playlist contents. Cards wait up to five minutes for a pending library import, including automatic retries after a failed scan. The bot uses one authenticated event stream for active cards and checks snapshots periodically. It falls back to polling if the stream fails.
+
+### Administrators
+
+**In 2.0, `/clear` and `/stopall` require administrator access.** By default nobody has it. All the commands below work only in a private chat with the bot.
+
+1. Choose trusted users already in `ALLOWED_USERS`. Put their positive Telegram IDs in `ADMIN_USERS`, or use `ADMIN_USERS_FILE` (`adminUsersFile` on NixOS). Group IDs and users outside the allowlist prevent startup.
+2. Restart the bot with the new settings. With Docker Compose, run `docker compose up -d` to apply changes to `.env`.
+3. Run [`--setup-bot`](#setting-up-the-bot-on-telegram) again to refresh Telegram’s command menus.
+
+For example, the following settings let both users download music and only the first manage the shared queue.
+
+```dotenv
+ALLOWED_USERS=123456789,987654321
+ADMIN_USERS=123456789
+```
+
+| Command | Action |
+| --- | --- |
+| `/subscriptions` | Select a subscription to pause, resume, sync now or confirm removal. On supported servers, choose smart playlists per subscription. |
+| `/subscribe URL [presets]` | Create a subscription. For example, append `never_played favorites rediscover` after the playlist URL to select all three smart playlists. Use `/subscriptions` to change existing choices. |
+| `/sync` | Queue all enabled subscriptions. |
+| `/rescan` | Queue an incremental scan when the [Navidrome worker](#navidrome) is enabled. |
+| `/clear` | Remove finished jobs from the queue. Files stay in your library. |
+| `/stopall` | Confirm before stopping all downloads, including other users’ jobs. |
+
+Older servers keep their existing download and subscription features. The bot checks `/api/sec` for optional features and skips requests for features the server does not advertise.
+
+### Navidrome
+
+We recommend [Navidrome](https://www.navidrome.org/) with yubal-sec for [smart playlists](https://github.com/hearot/yubal-sec/blob/master/docs/navidrome.md) based on favorites and listening history. Basic downloads, subscriptions, library statistics and retries work with yubal-sec alone.
+
+For automatic scans, configure the [optional worker](https://github.com/hearot/yubal-sec/blob/master/docs/navidrome-worker.md) on the server. Check `/status` after a sync. **Scanned** means the scan finished. **Verified** means the worker also matched one playlist by title and checked its tracks in order, including repeats.
+
+To show **Open in Navidrome**, enable **Report Real Path** for the worker’s dedicated player, configure `NAVIDROME_MUSIC_ROOT` and an HTTPS `NAVIDROME_PUBLIC_URL` on the worker, then set `SHOW_NAVIDROME_LINKS=true` on the bot. Only verified playlist links appear, and only in private chats. The URL is sent to Telegram. Leave this option off (the default) to keep it private.
+
+### Privacy and limits
+
+The bot only talks to Telegram and Yubal. It needs no Navidrome credentials. Group members who can use the bot can see the shared queue and library statistics and create subscriptions with playlist buttons.
 
 Some links cannot be downloaded by Yubal: mixes and radios, personal playlists (such as your liked music) and the pages of albums (`music.youtube.com/browse/…`). For an album, tap **Share → Copy link** in YouTube Music.
 
@@ -102,6 +147,8 @@ On NixOS, use the module to run it as a sandboxed systemd service:
             enable = true;
             tokenFile = "/var/lib/secrets/yubal-telegram-bot-token";
             allowedUsersFile = "/var/lib/secrets/yubal-telegram-bot-users";
+            # adminUsersFile = "/var/lib/secrets/yubal-telegram-bot-admins";
+            # showNavidromeLinks = true;
             yubalUrl = "http://127.0.0.1:8000";
             # Only for yubal-sec with a login:
             # yubalApiKeyFile = "/var/lib/secrets/yubal-telegram-bot-api-key";
@@ -113,7 +160,7 @@ On NixOS, use the module to run it as a sandboxed systemd service:
 }
 ```
 
-The token file contains nothing but the token, the one of the users contains the Telegram IDs, and the one of the API key, if any, nothing but the key. They may be readable by root only. Keep them strings: a file in the Nix store would be readable by everyone. Secrets managed by [sops-nix](https://github.com/Mic92/sops-nix) or [agenix](https://github.com/ryantm/agenix) work, too.
+Use a separate file for the token, allowed Telegram IDs, optional [administrator IDs](#administrators) and optional API key. These files can be readable by root only. Keep the paths as quoted strings to avoid copying secrets into the Nix store. Secrets managed by [sops-nix](https://github.com/Mic92/sops-nix) or [agenix](https://github.com/ryantm/agenix) work, too.
 
 ### Python
 
@@ -130,32 +177,18 @@ python -m yubal_telegram_bot --token "your token" --allowed-users "your ID"
 
 ## 🔐 yubal-sec
 
-[yubal-sec](https://github.com/hearot/yubal-sec) is a fork of Yubal that asks for a password, or for an **API key**, before doing anything. To use the bot with it, give the bot a key of its own:
+Leave the bot’s `YUBAL_API_KEY` empty for Yubal or for yubal-sec with authentication disabled (`YUBAL_AUTH=off`). For yubal-sec v0.11.0-sec.1 with authentication enabled, use a [restricted bot key](https://github.com/hearot/yubal-sec#api-keys).
 
-1. Create the key. Either open the web interface of yubal-sec, log in and go to **API keys**, or run this on its machine:
+1. Generate a distinct random key of at least 32 characters without whitespace. Keep it separate from ordinary API keys, the worker’s import key and the Navidrome player key.
+2. On the **server**, put that key alone in a file and set `YUBAL_BOT_KEY_FILE` to its path. With Compose, mount the file read-only into the `yubal` service and set the variable to its path inside the container. On NixOS, use `services.yubal.auth.botKeyFile`.
+3. Give the **bot** the same key. With the supplied Compose file, set `YUBAL_API_KEY` in the bot’s `.env`. For Python, use `YUBAL_API_KEY_FILE`. For NixOS, use `services.yubal-telegram-bot.yubalApiKeyFile`.
+4. Restart both services and run `/status`. If yubal-sec restricts host names with `YUBAL_ALLOWED_HOSTS`, include the name used in `YUBAL_URL` (usually `yubal` on Compose).
 
-   ```sh
-   docker compose exec yubal yubal-api keys create "telegram bot"  # With Docker Compose
-   sudo yubal-api keys create "telegram bot"                       # On NixOS
-   ```
+The restricted key lets the bot manage downloads and subscriptions, inspect library statistics and request scans. It cannot manage cookies or API keys, read logs or report scan results. To rotate or revoke it, update the server settings and restart the service.
 
-   The key, which starts with `yubal_`, is shown only once. A key chosen by you works, too: one of those set in the `YUBAL_API_KEY` of yubal-sec, 32 characters or more, or in its `auth.apiKeyFile` on NixOS.
+Older versions of yubal-sec can use an ordinary key from **API keys** in the web interface or from `yubal-api keys create "telegram bot"` on the server. Save it when shown and give it to the bot as in step 3. After switching to a restricted key, revoke the old key in **API keys** or remove it from the server configuration.
 
-2. Give it to the bot in one of these ways, then restart it:
-
-   ```sh
-   YUBAL_API_KEY=yubal_…                                   # In .env, with Docker Compose
-   python -m yubal_telegram_bot --yubal-api-key "yubal_…"  # With Python
-   services.yubal-telegram-bot.yubalApiKeyFile = "/var/lib/secrets/yubal-telegram-bot-api-key";  # On NixOS
-   ```
-
-When it starts, the bot says in its logs what it found: Yubal, yubal-sec that accepted the key, or yubal-sec that asks for one or refused it. In the last case, the users are told so when they send a link.
-
-Nothing has to be set for Yubal itself, nor for yubal-sec when its login is turned off (`YUBAL_AUTH=off`): leave the key empty. To tell the two apart, the bot asks for `/api/sec`, which only yubal-sec answers to. The key is sent to the URL of Yubal and nowhere else, as an `Authorization: Bearer` header, or as `X-API-Key` when the URL has the credentials of a reverse proxy in it. It is never written in the logs.
-
-If yubal-sec only answers to some names (`YUBAL_ALLOWED_HOSTS`), add the one in the URL of the bot to them: `yubal`, with Docker Compose. Without a login and without that list, it only answers to IP addresses and to names without dots, such as `yubal`.
-
-To take the access away from the bot, revoke its key in the web interface of yubal-sec or, if you chose it, remove it from the settings of yubal-sec.
+The bot logs whether yubal-sec accepted the key. It sends the key only to the configured Yubal URL, using `Authorization: Bearer` or `X-API-Key` when the URL contains credentials for a reverse proxy.
 
 ## ⚙️ Configuration
 
@@ -165,6 +198,9 @@ To take the access away from the bot, revoke its key in the web interface of yub
 | `-f`, `--token-file` | `BOT_TOKEN_FILE` | A file containing the token |
 | `-u`, `--allowed-users` | `ALLOWED_USERS` | The Telegram IDs of the users, and of the groups, that may use the bot, separated by commas or spaces |
 | `-U`, `--allowed-users-file` | `ALLOWED_USERS_FILE` | A file containing the IDs, where comments start with `#` |
+| `--admin-users` | `ADMIN_USERS` | Allowed user IDs with [admin rights](#administrators) in private chats. Empty by default. |
+| `--admin-users-file` | `ADMIN_USERS_FILE` | A file containing those IDs, using the same format as `ALLOWED_USERS_FILE`. |
+| `--show-navidrome-links` | `SHOW_NAVIDROME_LINKS` | Send verified playlist links to Telegram in private chats. Defaults to `false`. |
 | `-y`, `--yubal-url` | `YUBAL_URL` | The URL of Yubal, or of yubal-sec (by default, `http://127.0.0.1:8000`) |
 | `-k`, `--yubal-api-key` | `YUBAL_API_KEY` | The [API key](#-yubal-sec) of yubal-sec (by default, none, as Yubal has no keys) |
 | `-K`, `--yubal-api-key-file` | `YUBAL_API_KEY_FILE` | A file containing the API key |

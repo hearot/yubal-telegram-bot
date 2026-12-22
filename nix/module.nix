@@ -39,6 +39,21 @@ in
       '';
     };
 
+    adminUsersFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.externalPath;
+      default = null;
+      description = ''
+        File containing allowed private user IDs for queue, subscription and
+        library administration. By default no users have this access.
+      '';
+    };
+
+    showNavidromeLinks = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Send verified HTTPS playlist links to Telegram in private chats.";
+    };
+
     yubalUrl = lib.mkOption {
       type = lib.types.str;
       default = "http://127.0.0.1:8000";
@@ -94,9 +109,13 @@ in
       environment = {
         BOT_TOKEN_FILE = "%d/token";
         ALLOWED_USERS_FILE = "%d/users";
+        SHOW_NAVIDROME_LINKS = lib.boolToString cfg.showNavidromeLinks;
         YUBAL_URL = cfg.yubalUrl;
         REPLY_TO_STRANGERS = lib.boolToString cfg.replyToStrangers;
         ALLOW_GROUPS = lib.boolToString cfg.allowGroups;
+      }
+      // lib.optionalAttrs (cfg.adminUsersFile != null) {
+        ADMIN_USERS_FILE = "%d/admins";
       }
       // lib.optionalAttrs (cfg.yubalApiKeyFile != null) {
         YUBAL_API_KEY_FILE = "%d/api-key";
@@ -108,6 +127,7 @@ in
           "token:${cfg.tokenFile}"
           "users:${cfg.allowedUsersFile}"
         ]
+        ++ lib.optional (cfg.adminUsersFile != null) "admins:${cfg.adminUsersFile}"
         ++ lib.optional (cfg.yubalApiKeyFile != null) "api-key:${cfg.yubalApiKeyFile}";
         Restart = "on-failure";
         RestartSec = 10;

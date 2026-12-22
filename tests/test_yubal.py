@@ -335,3 +335,28 @@ def test_unauthorized_errors_of_a_reverse_proxy(error):
     with pytest.raises(YubalError, match="Not for you") as raised:
         call("get_jobs", answer=httpx.Response(401, json=body))
     assert raised.value.code is None
+
+
+@pytest.mark.parametrize(
+    "diagnostics",
+    [
+        "Failed reading https://user:PRIVATE@music.example/path",
+        "Authorization: Bearer PRIVATE",
+        "Diagnostic " + "x" * 280 + " PRIVATE_API_KEY",
+        "Proxy login rejected for PRIVATE_PASSWORD",
+    ],
+)
+def test_upstream_errors_do_not_expose_credentials_or_server_urls(diagnostics):
+    answer = httpx.Response(
+        502, json={"error": "upstream_api_error", "message": diagnostics}
+    )
+    with pytest.raises(YubalError) as error:
+        call(
+            "get_jobs",
+            answer=answer,
+            api_key="PRIVATE_API_KEY",
+            auth=("proxy", "PRIVATE_PASSWORD"),
+        )
+    assert "PRIVATE" not in str(error.value)
+    assert "music.example" not in str(error.value)
+    assert error.value.code == "upstream_api_error"

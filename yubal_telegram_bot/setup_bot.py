@@ -22,9 +22,19 @@ from yubal_telegram_bot.yubal import Yubal, YubalError
 
 COMMANDS = [
     ("queue", "Show the downloads"),
+    ("status", "Check Yubal and library scanning"),
+    ("library", "Show library statistics"),
+    ("retry", "Retry failed tracks"),
+    ("help", "How to use this bot"),
+]
+
+ADMIN_COMMANDS = [
+    ("subscriptions", "Manage playlist subscriptions"),
+    ("subscribe", "Subscribe with optional smart playlists"),
+    ("sync", "Sync all enabled subscriptions"),
+    ("rescan", "Request a library scan"),
     ("clear", "Remove the ended downloads from the list"),
     ("stopall", "Stop all the downloads"),
-    ("help", "How to use this bot"),
 ]
 
 JPEG_SIGNATURE = b"\xff\xd8\xff"
@@ -131,7 +141,10 @@ async def _set_commands(bot: Bot, config: Config) -> None:
         if id_ < 0 and not config.allow_groups:
             continue
         try:
-            await bot.set_my_commands(COMMANDS, scope=BotCommandScopeChat(id_))
+            commands = (
+                COMMANDS + ADMIN_COMMANDS if id_ in config.admin_users else COMMANDS
+            )
+            await bot.set_my_commands(commands, scope=BotCommandScopeChat(id_))
         except (BadRequest, Forbidden):
             logger.warning(
                 "The commands could not be updated for an allowed user or group: "

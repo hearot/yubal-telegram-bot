@@ -51,6 +51,8 @@ class Config:
     bot_name: str | None = None  # None means that it is left as it is.
     bot_photo: str | None = None  # The same. It is a path, or one of PHOTO_KEYWORDS.
     setup_bot: bool = False
+    admin_users: frozenset[int] = field(default_factory=frozenset, repr=False)
+    show_navidrome_links: bool = False
 
 
 def parse_config(argv: Sequence[str] | None = None) -> Config:
@@ -63,7 +65,8 @@ def parse_config(argv: Sequence[str] | None = None) -> Config:
         description=yubal_telegram_bot.__doc__,
         epilog="The settings that are not given as options are taken from the "
         "environment variables (BOT_TOKEN, ALLOWED_USERS, YUBAL_URL, YUBAL_API_KEY, "
-        "ALLOW_GROUPS and so on), or read from the files BOT_TOKEN_FILE, "
+        "ADMIN_USERS, SHOW_NAVIDROME_LINKS and so on), or read from the files "
+        "BOT_TOKEN_FILE, ADMIN_USERS_FILE, "
         "ALLOWED_USERS_FILE and YUBAL_API_KEY_FILE point to.",
     )
     group = parser.add_mutually_exclusive_group()
@@ -81,6 +84,21 @@ def parse_config(argv: Sequence[str] | None = None) -> Config:
     )
     group.add_argument(
         "-U", "--allowed-users-file", help="a file containing the IDs of the users"
+    )
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--admin-users",
+        nargs="+",
+        metavar="ID",
+        help="allow these users to manage subscriptions and the shared queue in private",
+    )
+    group.add_argument(
+        "--admin-users-file", help="a file containing the IDs of administrators"
+    )
+    parser.add_argument(
+        "--show-navidrome-links",
+        action=argparse.BooleanOptionalAction,
+        help="allow Yubal's Navidrome links on private download cards (default off)",
     )
     parser.add_argument(
         "-y", "--yubal-url", help=f"the URL of Yubal (default: {DEFAULT_YUBAL_URL})"
@@ -140,6 +158,15 @@ def parse_config(argv: Sequence[str] | None = None) -> Config:
                 args.allowed_users_file,
             )
         )
+        admins = _get_setting(
+            "ADMIN_USERS",
+            None if args.admin_users is None else " ".join(args.admin_users),
+            args.admin_users_file,
+        )
+        admin_users = _parse_users(admins) if admins else frozenset()
+        if not admin_users <= allowed_users or any(id_ < 0 for id_ in admin_users):
+            raise _ConfigError("ADMIN_USERS must contain only allowed user IDs")
+        show_links = _get_flag("SHOW_NAVIDROME_LINKS", args.show_navidrome_links)
         yubal_url = args.yubal_url or os.environ.get("YUBAL_URL") or DEFAULT_YUBAL_URL
         yubal_url, yubal_auth = _parse_url(yubal_url.strip())
         yubal_api_key = _parse_api_key(
@@ -181,6 +208,8 @@ def parse_config(argv: Sequence[str] | None = None) -> Config:
         bot_name,
         bot_photo,
         args.setup_bot,
+        admin_users,
+        show_links,
     )
 
 

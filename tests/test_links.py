@@ -124,6 +124,7 @@ def test_buttons_are_short_enough():
         for row in markup.inline_keyboard
         for button in row
     ]
-    assert len(data) == 8
+    assert len(data) == 9
+    assert f"both:{longest.id}" in data
     assert all(len(text.encode()) <= 64 for text in data)
     assert cards.make_stop_keyboard("x" * 49) is None

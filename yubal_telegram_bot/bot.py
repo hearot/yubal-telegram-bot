@@ -9,6 +9,7 @@ import asyncio
 import logging
 import sys
 from collections.abc import Iterable
+from contextlib import suppress
 
 import telegram
 from telegram import (
@@ -43,7 +44,13 @@ from yubal_telegram_bot.links import (
     parse,
 )
 from yubal_telegram_bot.setup_bot import set_up
-from yubal_telegram_bot.yubal import Server, Yubal, YubalError
+from yubal_telegram_bot.yubal import (
+    SMART_PRESETS,
+    SUBSCRIPTION_ID,
+    Server,
+    Yubal,
+    YubalError,
+)
 
 MAX_LINKS = 10  # for each message
 
@@ -96,7 +103,10 @@ def find_links(message: Message) -> tuple[list[Target], list[str]]:
 async def answer(query: CallbackQuery, text: str | None = None) -> None:
     """Acknowledge a tap on a button, showing a text if there is any."""
     try:
-        await query.answer(text and text[:200], show_alert=bool(text))
+        if text:
+            # Allow for surrogate pairs and discard only an incomplete final pair.
+            text = text.encode("utf-16-le")[:400].decode("utf-16-le", errors="ignore")
+        await query.answer(text, show_alert=bool(text))
     except BadRequest:  # It was tapped too long ago.
         pass
 
@@ -110,14 +120,20 @@ class Bot:
         allowed_users: frozenset[int],
         reply_to_strangers: bool = False,
         allow_groups: bool = False,
+        *,
+        admin_users: frozenset[int] = frozenset(),
+        show_navidrome_links: bool = False,
     ) -> None:
         self.yubal = yubal
         self.allowed_users = allowed_users
         self.reply_to_strangers = reply_to_strangers
         self.allow_groups = allow_groups
-        self.follower = Follower(yubal)
+        self.admin_users = allowed_users & admin_users
+        self.follower = Follower(yubal, show_navidrome_links)
         # The cards whose download was started, so that it is not started twice.
         self.started: set[Key] = set()
+        self.retrying: set[str] = set()
+        self.preset_lock = asyncio.Lock()
 
     def add_handlers(self, application: Application) -> None:
         """Register the handlers of the bot.
@@ -138,12 +154,26 @@ class Bot:
                 CommandHandler("start", self.greet_stranger, private & ~allowed)
             )
 
+        if self.admin_users:
+            admin = private & filters.User(user_id=self.admin_users)
+            application.add_handlers(
+                [
+                    CommandHandler("subscriptions", self.subscriptions, admin),
+                    CommandHandler("subscribe", self.subscribe, admin),
+                    CommandHandler("sync", self.sync, admin),
+                    CommandHandler("rescan", self.rescan, admin),
+                    CommandHandler("clear", self.clear, admin),
+                    CommandHandler("stopall", self.stop_all, admin),
+                ]
+            )
+
         application.add_handlers(
             [
                 CommandHandler(["start", "help"], self.help, served),
                 CommandHandler("queue", self.queue, served),
-                CommandHandler("clear", self.clear, served),
-                CommandHandler("stopall", self.stop_all, served),
+                CommandHandler("retry", self.retry, served),
+                CommandHandler("status", self.status, served),
+                CommandHandler("library", self.library, served),
                 MessageHandler(
                     served & ~filters.COMMAND & ~filters.StatusUpdate.ALL,
                     self.message,
@@ -211,9 +241,13 @@ class Bot:
 
     async def help(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         """Explain how to use the bot."""
-        await update.message.reply_html(
-            cards.HELP_TEXT, link_preview_options=NO_PREVIEW
-        )
+        text = cards.HELP_TEXT
+        if (
+            update.message.chat.type == ChatType.PRIVATE
+            and update.effective_user.id in self.admin_users
+        ):
+            text += cards.ADMIN_HELP
+        await update.message.reply_html(text, link_preview_options=NO_PREVIEW)
 
     async def queue(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         """List the downloads."""
@@ -222,6 +256,157 @@ class Bot:
         except YubalError as error:
             text = cards.make_error(error)
 
+        await update.message.reply_html(text, link_preview_options=NO_PREVIEW)
+
+    async def retry(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if context.args:
+            if len(context.args) == 1 and cards.JOB_ID.fullmatch(context.args[0]):
+                await self._retry(update.message, context.args[0])
+            else:
+                await update.message.reply_text(
+                    "Send /retry or /retry followed by a job ID."
+                )
+            return
+        keyboard = None
+        try:
+            await self.yubal.require("job_retry")
+            text, keyboard = cards.make_retries(await self.yubal.get_jobs())
+        except YubalError as error:
+            text = cards.make_error(error)
+        await update.message.reply_html(
+            text, reply_markup=keyboard, link_preview_options=NO_PREVIEW
+        )
+
+    async def _retry(self, message: Message, job_id: str) -> None:
+        if job_id in self.retrying:
+            return
+        self.retrying.add(job_id)
+        try:
+            new_id = await self.yubal.retry_job(job_id)
+            card = await message.reply_text(
+                "🔁 Retrying failed tracks", link_preview_options=NO_PREVIEW
+            )
+            await self.follower.follow(card, new_id)
+        except YubalError as error:
+            await message.reply_html(
+                cards.make_error(error), link_preview_options=NO_PREVIEW
+            )
+        finally:
+            self.retrying.discard(job_id)
+
+    async def status(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+        try:
+            await self.yubal.check_health()
+            server = await self.yubal.identify()
+            library = None
+            if "library_import_status" in server.features and (
+                not server.needs_key or server.is_key_accepted
+            ):
+                # Health remains useful even when the optional scan service fails.
+                with suppress(YubalError):
+                    library = await self.yubal.library_status()
+            text = cards.make_server_status(server, library)
+        except YubalError as error:
+            text = cards.make_error(error)
+        await update.message.reply_html(text, link_preview_options=NO_PREVIEW)
+
+    async def library(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+        try:
+            text = cards.make_library(await self.yubal.library_stats())
+        except YubalError as error:
+            text = cards.make_error(error)
+        await update.message.reply_html(text, link_preview_options=NO_PREVIEW)
+
+    async def subscribe(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        args = context.args or []
+        try:
+            target = parse(args[0]) if args else None
+            if (
+                not target
+                or not target.playlist
+                or not all(p in SMART_PRESETS for p in args[1:])
+            ):
+                raise YubalError(
+                    "Send /subscribe with a playlist URL and optional presets "
+                    "(never_played, favorites, rediscover)."
+                )
+            presets = tuple(dict.fromkeys(args[1:]))
+            text = await self._create_subscription(target.playlist, presets)
+        except (YubalError, UnsupportedLink) as error:
+            text = cards.make_error(error)
+        await update.message.reply_html(text, link_preview_options=NO_PREVIEW)
+
+    async def subscriptions(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+        keyboard = None
+        try:
+            text, keyboard = cards.make_subscriptions(await self.yubal.subscriptions())
+        except YubalError as error:
+            text = cards.make_error(error)
+        await update.message.reply_html(
+            text, reply_markup=keyboard, link_preview_options=NO_PREVIEW
+        )
+
+    async def sync(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+        try:
+            jobs = await self.yubal.sync()
+            text = f"🔄 Queued {cards.count_downloads(len(jobs))}. Check /queue for progress."
+        except YubalError as error:
+            text = cards.make_error(error)
+        await update.message.reply_html(text, link_preview_options=NO_PREVIEW)
+
+    async def _manage(
+        self, message: Message, action: str, id_: str, preset: str = ""
+    ) -> None:
+        server = self.yubal.server
+        smart = bool(server and "smart_playlists" in server.features)
+        try:
+            match action:
+                case "subs":
+                    panel = cards.make_subscriptions(
+                        await self.yubal.subscriptions(), int(id_)
+                    )
+                case "manage":
+                    panel = cards.make_subscription(
+                        await self.yubal.get_subscription(id_), smart
+                    )
+                case "add" | "drop" if preset:
+                    # PATCH replaces the whole list, so serialize the read and write.
+                    async with self.preset_lock:
+                        item = await self.yubal.set_preset(id_, preset, action == "add")
+                        panel = cards.make_subscription(item, True)
+                case "pause" | "resume":
+                    item = await self.yubal.set_enabled(id_, action == "resume")
+                    panel = cards.make_subscription(item, smart)
+                case "sync":
+                    ids = await self.yubal.sync(id_)
+                    if not ids:
+                        raise YubalError("No download was queued.")
+                    card = await message.reply_text(
+                        "🔄 Subscription sync", link_preview_options=NO_PREVIEW
+                    )
+                    await self.follower.follow(card, ids[0])
+                    return
+                case "remove":
+                    panel = cards.make_unsubscribe(
+                        await self.yubal.get_subscription(id_)
+                    )
+                case "delete":
+                    await self.yubal.unsubscribe(id_)
+                    panel = ("Unsubscribed. See /subscriptions.", None)
+                case _:
+                    return
+        except YubalError as error:
+            panel = (cards.make_error(error), message.reply_markup)
+        await edit(message, *panel, preview=NO_PREVIEW)
+
+    async def rescan(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+        try:
+            await self.yubal.rescan()
+            text = "🔄 Library scan requested. Check /status for progress."
+        except YubalError as error:
+            text = cards.make_error(error)
         await update.message.reply_html(text, link_preview_options=NO_PREVIEW)
 
     async def clear(self, update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
@@ -288,6 +473,10 @@ class Bot:
             await answer(query, cards.EXPIRED_TEXT)
             return
 
+        admin = (
+            message.chat.type == ChatType.PRIVATE
+            and query.from_user.id in self.admin_users
+        )
         data = query.data or ""
         if not data.startswith(f"{cards.STOP}:"):  # It may show an error.
             await answer(query)
@@ -295,13 +484,29 @@ class Bot:
         match data.split(":"):
             case [cards.DOWNLOAD, kind, id_] if link := make_link(kind, id_):
                 await self._download(message, link)
+            case [cards.BOTH, id_] if link := make_link(PLAYLIST, id_):
+                await self._download(message, link, subscribe=True)
             case [cards.SUBSCRIBE, id_] if link := make_link(PLAYLIST, id_):
                 await self._subscribe(message, link)
             case [cards.SHOW, id_] if link := make_link(PLAYLIST, id_):
                 await self._show(message, link)
+            case [cards.RETRY, job_id] if cards.JOB_ID.fullmatch(job_id):
+                await self._retry(message, job_id)
             case [cards.STOP, job_id] if cards.JOB_ID.fullmatch(job_id):
                 await self._stop(query, message, job_id)
-            case [cards.STOP_ALL]:
+            case ["add" | "drop" as action, id_, preset] if (
+                admin and SUBSCRIPTION_ID.fullmatch(id_) and preset in SMART_PRESETS
+            ):
+                await self._manage(message, action, id_, preset)
+            case ["subs", page] if (
+                admin and page.isascii() and page.isdigit() and len(page) <= 6
+            ):
+                await self._manage(message, "subs", page)
+            case [action, id_] if (
+                admin and action != "subs" and SUBSCRIPTION_ID.fullmatch(id_)
+            ):
+                await self._manage(message, action, id_)
+            case [cards.STOP_ALL] if admin:
                 await self._stop_all(message)
             case [cards.CANCEL]:
                 await self._set_status(message, cards.CANCELLED_TEXT)
@@ -339,35 +544,49 @@ class Bot:
             header = cards.get_header(message.text_html)
             await edit(message, cards.add_status(header, status), keyboard)
 
-    async def _download(self, message: Message, link: Link) -> None:
+    async def _download(
+        self, message: Message, link: Link, *, subscribe: bool = False
+    ) -> None:
         key = get_key(message)
         if key in self.started:
             return
         self.started.add(key)
-
+        note = ""
         try:
+            if subscribe:
+                note = await self._create_subscription(link)
             job_id = await self.yubal.create_job(link.url)
         except YubalError as error:
             self.started.discard(key)
+            text = cards.make_error(error)
+            keyboard = message.reply_markup
+            if note:
+                text = f"{note}\n{text}"
+                keyboard = cards.make_download_keyboard(link)
+            await self._set_status(message, text, keyboard)
+            return
+
+        await self.follower.follow(message, job_id, note=note)
+
+    async def _create_subscription(
+        self, link: Link, presets: tuple[str, ...] = ()
+    ) -> str:
+        try:
+            await self.yubal.subscribe(link.url, presets)
+        except YubalError as error:
+            if error.code != "subscription_conflict":
+                raise
+            return cards.ALREADY_SUBSCRIBED_TEXT
+        return cards.SUBSCRIBED_TEXT
+
+    async def _subscribe(self, message: Message, link: Link) -> None:
+        try:
+            status = await self._create_subscription(link)
+        except YubalError as error:
             await self._set_status(
                 message, cards.make_error(error), message.reply_markup
             )
             return
-
-        await self.follower.follow(message, job_id)
-
-    async def _subscribe(self, message: Message, link: Link) -> None:
-        try:
-            await self.yubal.subscribe(link.url)
-        except YubalError as error:
-            if error.code != "subscription_conflict":
-                await self._set_status(
-                    message, cards.make_error(error), message.reply_markup
-                )
-                return
-            status = cards.ALREADY_SUBSCRIBED_TEXT
-        else:
-            status = cards.SUBSCRIBED_TEXT
 
         await self._set_status(message, status, cards.make_download_keyboard(link))
 
@@ -473,6 +692,8 @@ def main() -> None:
         config.allowed_users,
         config.reply_to_strangers,
         config.allow_groups,
+        admin_users=config.admin_users,
+        show_navidrome_links=config.show_navidrome_links,
     )
     application = (
         Application.builder()

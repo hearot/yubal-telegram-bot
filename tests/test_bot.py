@@ -5,6 +5,8 @@ import json
 import logging
 import re
 from pathlib import Path
+from types import SimpleNamespace
+from xml.etree import ElementTree
 
 import httpx
 import pytest
@@ -106,7 +108,16 @@ class FakeTelegram(BaseRequest):
 
         result = {"name": "Old"} if endpoint == "getMyName" else True
         if endpoint == "sendMessage":
-            result = {"message_id": 5, "date": 0, "chat": {"id": 1, "type": "private"}}
+            chat_id = parameters["chat_id"]
+            result = {
+                "message_id": 5,
+                "date": 1,
+                "chat": {
+                    "id": chat_id,
+                    "type": "private" if chat_id > 0 else "supergroup",
+                },
+                "text": parameters["text"],
+            }
 
         return 200, json.dumps({"ok": True, "result": result}).encode()
 
@@ -120,6 +131,7 @@ class FakeYubal:
             "GET /api/health": (200, {"status": "healthy"}),
             "GET /api/info": (200, TRACK),
             "GET /api/jobs": (200, {"jobs": []}),
+            "GET /api/jobs/sse": (404, {}),
             "POST /api/jobs": (201, {"id": JOB_ID}),
             "DELETE /api/jobs": (200, {"cleared": 2}),
             "POST /api/subscriptions": (201, {"id": "x"}),
@@ -130,7 +142,8 @@ class FakeYubal:
         key = f"{request.method} {request.url.path}"
         url = request.url.params.get("url")
         if request.content:
-            url = json.loads(request.content)["url"]
+            body = json.loads(request.content)
+            url = body.get("url") if list(body) == ["url"] else body
         self.calls.append((key, url) if url else key)
 
         if key in ("GET /api/sec", "GET /api/auth/status"):
@@ -141,6 +154,8 @@ class FakeYubal:
         await asyncio.sleep(0.01)  # as it would happen with the network
         if isinstance(answer, Exception):
             raise answer
+        if isinstance(answer, httpx.Response):
+            return answer
         return httpx.Response(answer[0], json=answer[1])
 
     def set_job(self, status, **kwargs):
@@ -151,7 +166,13 @@ class FakeYubal:
 class World:
     """The bot, Telegram, Yubal and what users do."""
 
-    def __init__(self, reply_to_strangers=False, allow_groups=False):
+    def __init__(
+        self,
+        reply_to_strangers=False,
+        allow_groups=False,
+        admin_users=frozenset({1}),
+        show_links=False,
+    ):
         self.telegram = FakeTelegram()
         self.yubal = FakeYubal()
         transport = httpx.MockTransport(self.yubal)
@@ -160,6 +181,8 @@ class World:
             frozenset({1, GROUP_ID}),
             reply_to_strangers,
             allow_groups,
+            admin_users=admin_users,
+            show_navidrome_links=show_links,
         )
         self.application = (
             Application.builder()
@@ -270,6 +293,7 @@ def make_error(code, description, **parameters):
                     {"text": "⬇️ Download", "callback_data": f"get:l:{LIST}"},
                     {"text": "🔔 Subscribe", "callback_data": f"sub:{LIST}"},
                 ],
+                [{"text": "🔔 Subscribe + download", "callback_data": f"both:{LIST}"}],
                 CANCEL,
             ],
         ),
@@ -505,7 +529,7 @@ def test_stranger_is_told_the_id_if_enabled():
                 assert await world.send(text, user=STRANGER) == []
 
             ((_, parameters),) = await world.send("/start")
-            assert parameters["text"] == cards.HELP_TEXT
+            assert parameters["text"] == cards.HELP_TEXT + cards.ADMIN_HELP
 
     run(scenario)
 
@@ -590,7 +614,7 @@ def test_help(command):
     async def scenario(world):
         ((endpoint, parameters),) = await world.send(command)
         assert endpoint == "sendMessage"
-        assert parameters["text"] == cards.HELP_TEXT
+        assert parameters["text"] == cards.HELP_TEXT + cards.ADMIN_HELP
         assert parameters["link_preview_options"] == {"is_disabled": True}
 
     run(scenario)
@@ -612,7 +636,7 @@ def test_queue():
         assert parameters["link_preview_options"] == {"is_disabled": True}
         assert parameters["text"].split("\n\n") == [
             "<b>3</b> · Band\n⬇️ Downloading… 42%",
-            "<b>http://x/&lt;b&gt;</b>\n⏳ Queued…",
+            "<b>Download</b>\n⏳ Queued…",
             f"<b>2</b> · Band\n{cards.FAILED_TEXT}",
             "<b>1&lt;</b> · Band\n✅ Done.",
         ]
@@ -627,6 +651,39 @@ def test_queue():
 
         world.yubal.answers["GET /api/jobs"] = httpx.ConnectError("x")
         assert get_texts(await world.send("/queue")) == [f"⚠️ {yubal.UNREACHABLE_TEXT}"]
+
+    run(scenario)
+
+
+def test_global_operations_require_a_private_admin():
+    async def scenario(_):
+        for admins, group in [(frozenset(), False), (frozenset({1}), True)]:
+            world = World(allow_groups=True, admin_users=admins)
+            async with world.application:
+                chat = {"id": GROUP_ID, "type": "supergroup"} if group else CARD["chat"]
+                for cmd in (
+                    "/clear",
+                    "/stopall",
+                    "/rescan",
+                    "/sync",
+                    "/subscriptions",
+                    f"/subscribe {LIST_URL} favorites",
+                ):
+                    await world.send(cmd, chat=chat)
+                for data in (
+                    "stopall",
+                    "pause:x",
+                    "resume:x",
+                    "sync:x",
+                    "remove:x",
+                    "manage:x",
+                    "delete:x",
+                    "subs:0",
+                    "add:x:favorites",
+                    "drop:x:never_played",
+                ):
+                    await world.tap(data, {**CARD, "chat": chat})
+                assert world.yubal.calls == []
 
     run(scenario)
 
@@ -909,6 +966,67 @@ def test_subscribe(answer, text):
     run(scenario)
 
 
+def test_subscribe_and_download_handles_a_preexisting_subscription():
+    async def scenario(world):
+        world.yubal.answers["POST /api/subscriptions"] = (
+            409,
+            {"error": "subscription_conflict"},
+        )
+        await asyncio.gather(world.tap(f"both:{LIST}"), world.tap(f"both:{LIST}"))
+        assert world.yubal.calls == [
+            ("POST /api/subscriptions", LIST_URL),
+            ("POST /api/jobs", LIST_URL),
+        ]
+        world.yubal.set_job("completed")
+        (text,) = get_texts(await world.refresh())
+        assert "Already subscribed" in text and "Done" in text
+
+    run(scenario)
+
+
+SUB = {"id": JOB_ID, "url": LIST_URL, "name": "Mix <a>", "enabled": True}
+SUB_PATH = f"/api/subscriptions/{JOB_ID}"
+
+
+def actions(result):
+    return [b["callback_data"] for row in get_keyboard(result) for b in row]
+
+
+def test_manage_subscriptions_in_private():
+    async def scenario(world):
+        world.yubal.answers.update(
+            {
+                "GET /api/subscriptions": (200, {"items": [SUB]}),
+                f"PATCH {SUB_PATH}": (200, {**SUB, "enabled": False}),
+                f"DELETE {SUB_PATH}": (204, None),
+                f"POST {SUB_PATH}/sync": (200, {"job_ids": ["new"]}),
+                "POST /api/subscriptions/sync": (200, {"job_ids": ["x", "y"]}),
+            }
+        )
+        ((_, result),) = await world.send("/subscriptions")
+        assert "Mix" in str(get_keyboard(result))
+        _, (_, result) = await world.tap(actions(result)[0])
+        assert "Mix &lt;a&gt;" in result["text"]
+        assert f"pause:{JOB_ID}" in actions(result)
+        _, (_, result) = await world.tap(f"pause:{JOB_ID}")
+        assert (f"PATCH {SUB_PATH}", {"enabled": False}) in world.yubal.calls
+        assert f"resume:{JOB_ID}" in actions(result)
+        world.yubal.answers[f"PATCH {SUB_PATH}"] = (200, SUB)
+        await world.tap(f"resume:{JOB_ID}")
+        assert (f"PATCH {SUB_PATH}", {"enabled": True}) in world.yubal.calls
+        await world.tap(f"sync:{JOB_ID}")
+        assert f"POST {SUB_PATH}/sync" in world.yubal.calls
+        assert "2 downloads" in get_texts(await world.send("/sync"))[0]
+
+        _, (_, result) = await world.tap(f"remove:{JOB_ID}")
+        assert f"DELETE {SUB_PATH}" not in world.yubal.calls
+        assert "Unsubscribe" in result["text"]
+        await world.tap(actions(result)[0])
+        assert f"DELETE {SUB_PATH}" in world.yubal.calls
+
+    run(scenario)
+
+
 def test_subscribe_error():
     async def scenario(world):
         answer = (404, {"error": "playlist_not_found", "message": "Not <found>"})
@@ -1045,6 +1163,37 @@ def test_new_downloads_are_not_lost():
         assert not any(cards.LOST_TEXT in text for text in get_texts(world.pop()))
 
         assert get_texts(await world.refresh()) == [f"{HEADER}\n\n{cards.LOST_TEXT}"]
+
+    run(scenario)
+
+
+def test_shared_stream_handles_snapshots_deltas_and_disconnect(monkeypatch):
+    async def scenario(world):
+        monkeypatch.setattr(follower, "POLL_INTERVAL", 0.02)
+        job = {"url": TRACK_URL, "id": JOB_ID, "status": "downloading", "progress": 10}
+        finished = {
+            **job,
+            "status": "completed",
+            "library_import": {"status": "scanning"},
+        }
+        events = [
+            {"type": "snapshot", "jobs": [job]},
+            {"type": "updated", "job": finished},
+        ]
+        world.yubal.answers["GET /api/jobs/sse"] = httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream; charset=utf-8"},
+            text=": heartbeat\n\n"
+            + "".join(f"data: {json.dumps(e)}\n\n" for e in events),
+        )
+        world.yubal.set_job("completed", library_import={"status": "verified"})
+        await world.tap(f"get:v:{VIDEO}")
+        await world.tap(f"get:v:{VIDEO}", {**CARD, "message_id": 6})
+        await asyncio.wait_for(world.bot.follower.task, 1)
+        assert world.yubal.calls.count("GET /api/jobs/sse") == 1
+        assert world.yubal.calls.count("GET /api/jobs") == 1
+        texts = get_texts(world.pop())
+        assert sum("verified" in text for text in texts) == 2
 
     run(scenario)
 
@@ -1332,3 +1481,514 @@ def test_rejected_token(monkeypatch):
 
     with pytest.raises(SystemExit, match="^The bot token was rejected by Telegram.$"):
         bot_module.main()
+
+
+def test_library_commands_detect_features_on_old_and_new_servers():
+    async def scenario(world):
+        (text,) = get_texts(await world.send("/status"))
+        assert "Yubal" in text
+        for cmd in ("/library", "/rescan"):
+            assert "unavailable" in get_texts(await world.send(cmd))[0]
+        assert not any("/api/library" in call for call in world.yubal.calls)
+
+        world.yubal.answers.update(
+            {
+                "GET /api/sec": (
+                    200,
+                    {
+                        "ok": True,
+                        "version": "2.0",
+                        "features": [
+                            "library_import_status",
+                            "library_stats",
+                            "library_rescan",
+                        ],
+                    },
+                ),
+                "GET /api/auth/status": (200, {"authenticated": True}),
+                "GET /api/library/status": (
+                    200,
+                    {
+                        "enabled": True,
+                        "status": "scanning",
+                        "pending": True,
+                        "revision": 11,
+                    },
+                ),
+                "GET /api/library/stats": (
+                    200,
+                    {
+                        "tracks": 55,
+                        "artists": 2,
+                        "albums": 5,
+                        "missing": 3,
+                        "without_lyrics": 14,
+                        "without_cover": 9,
+                    },
+                ),
+                "POST /api/library/rescan": (202, {}),
+            }
+        )
+        (status,) = get_texts(await world.send("/status"))
+        assert (
+            "2.0" in status
+            and "scanning" in status
+            and "11" in status
+            and "pending" in status
+        )
+        (stats,) = get_texts(await world.send("/library"))
+        assert all(
+            text in stats
+            for text in (
+                "55 tracks",
+                "2 artists",
+                "5 albums",
+                "3 missing",
+                "14 without lyrics",
+                "9 without cover",
+            )
+        )
+        assert "requested" in get_texts(await world.send("/rescan"))[0]
+
+    run(scenario)
+
+
+async def enable_features(world, *features):
+    world.yubal.answers.update(
+        {
+            "GET /api/sec": (200, {"ok": True, "features": features}),
+            "GET /api/auth/status": (200, {"authenticated": True}),
+        }
+    )
+    await world.bot.post_init(world.application)
+
+
+def test_partial_results_are_followed_through_library_verification():
+    async def scenario(world):
+        await enable_features(
+            world, "job_retry", "library_changes", "library_import_status"
+        )
+        await world.tap(f"get:v:{VIDEO}")
+        details = {
+            "download_stats": {"success": 2, "failed": 1},
+            "outcome": "partial",
+            "playlist_preserved": True,
+            "retryable_tracks": 1,
+            "library_changes": {
+                "audio": 2,
+                "playlists": 0,
+                "lyrics": 1,
+                "covers": 3,
+                "metadata": 4,
+            },
+        }
+        world.yubal.set_job(
+            "completed", **details, library_import={"status": "pending"}
+        )
+        ((_, result),) = await world.refresh()
+        text = result["text"].lower()
+        assert all(
+            term in text
+            for term in [
+                "partial",
+                "playlist preserved",
+                "2 downloaded",
+                "1 failed",
+                "pending",
+                "audio 2",
+                "lyrics 1",
+                "covers 3",
+                "metadata 4",
+            ]
+        )
+        assert "✅" not in text
+        assert get_keyboard(result)[0][0]["callback_data"] == f"retry:{JOB_ID}"
+        link = "https://music.example/app/#/playlist/abc/show"
+        world.yubal.set_job(
+            "completed",
+            **details,
+            library_import={"status": "verified", "verified_tracks": 2, "url": link},
+        )
+        ((_, result),) = await world.refresh()
+        assert "verified" in result["text"].lower() and "2 tracks" in result["text"]
+        assert link not in str(result)  # opt-in only
+        assert not world.bot.follower.followed
+
+    run(scenario)
+
+
+@pytest.mark.parametrize(
+    "base, group, shown",
+    [
+        ("https://music.example", False, True),
+        ("https://music.example/path", True, False),
+        ("http://music.example", False, False),
+        ("https://user:pass@music.example", False, False),
+        ("https://music.example?token=unsafe", False, False),
+        ("javascript:alert(1)", False, False),
+        ("https://[bad", False, False),
+    ],
+)
+def test_verified_links_only_on_private_opted_in_cards(base, group, shown):
+    async def scenario(_):
+        world = World(allow_groups=True, show_links=True)
+        async with world.application:
+            await enable_features(world, "library_import_status")
+            link = base + "/app/#/playlist/abc/show"
+            chat = {"id": GROUP_ID, "type": "supergroup"} if group else CARD["chat"]
+            await world.tap(f"get:v:{VIDEO}", {**CARD, "chat": chat})
+            world.yubal.set_job(
+                "completed", library_import={"status": "verified", "url": link}
+            )
+            ((_, result),) = await world.refresh()
+            if shown:
+                assert get_keyboard(result) == [
+                    [{"text": "Open in Navidrome", "url": link}]
+                ]
+            else:
+                assert get_keyboard(result) is None and link not in str(result)
+
+    run(scenario)
+
+
+def test_scan_timeout_keeps_the_download_summary(monkeypatch):
+    async def scenario(world):
+        monkeypatch.setattr(follower, "IMPORT_TIMEOUT", 0)
+        await world.tap(f"get:v:{VIDEO}")
+        world.yubal.set_job("completed", library_import={"status": "scanning"})
+        (text,) = get_texts(await world.refresh())
+        assert "Done" in text and "/status" in text
+        assert not world.bot.follower.followed
+
+    run(scenario)
+
+
+def test_retry_lists_only_retryable_jobs_and_follows_a_fresh_job():
+    async def scenario(world):
+        (error,) = get_texts(await world.send("/retry"))
+        assert "unavailable" in error
+        await enable_features(world, "job_retry")
+        world.yubal.set_job("failed", retryable_tracks=2, content_info=TRACK)
+        ((_, result),) = await world.send("/retry")
+        action = get_keyboard(result)[0][0]
+        assert "Song" in action["text"] and "2" in action["text"]
+        endpoint = f"POST /api/jobs/{JOB_ID}/retry"
+        world.yubal.answers[endpoint] = (201, {"id": "new"})
+        await asyncio.gather(
+            world.tap(action["callback_data"]), world.tap(action["callback_data"])
+        )
+        assert world.yubal.calls.count(endpoint) == 1
+        world.yubal.answers["GET /api/jobs"] = (
+            200,
+            {"jobs": [{"id": "new", "status": "completed", "url": TRACK_URL}]},
+        )
+        (text,) = get_texts(await world.refresh())
+        assert "Done" in text
+        assert "nothing" in get_texts(await world.send("/retry"))[0].lower()
+        await world.tap("retry:../x")
+        assert "POST /api/jobs/../x/retry" not in world.yubal.calls
+
+    run(scenario)
+
+
+def test_smart_presets_are_feature_gated_and_preserve_existing_choices():
+    async def scenario(world):
+        endpoint = "GET /api/subscriptions"
+        sub = {**SUB, "smart_playlists": ["favorites"]}
+        world.yubal.answers[endpoint] = (200, {"items": [sub]})
+        _, (_, result) = await world.tap(f"manage:{JOB_ID}")
+        assert "Favorites" not in str(get_keyboard(result))
+        await world.send(f"/subscribe {LIST_URL} favorites")
+        assert not any(isinstance(c, tuple) for c in world.yubal.calls)
+
+        await enable_features(world, "smart_playlists")
+        await world.send(f"/subscribe {LIST_URL} never_played rediscover")
+        assert (
+            "POST /api/subscriptions",
+            {"url": LIST_URL, "smart_playlists": ["never_played", "rediscover"]},
+        ) in world.yubal.calls
+        _, (_, result) = await world.tap(f"manage:{JOB_ID}")
+        assert "Favorites" in str(get_keyboard(result))
+        assert all(len(action.encode()) <= 64 for action in actions(result))
+        add = next(action for action in actions(result) if "never_played" in action)
+        world.yubal.answers[f"PATCH {SUB_PATH}"] = (
+            200,
+            {**sub, "smart_playlists": ["favorites", "never_played"]},
+        )
+        _, (_, updated) = await world.tap(add)
+        assert (
+            f"PATCH {SUB_PATH}",
+            {"smart_playlists": ["favorites", "never_played"]},
+        ) in world.yubal.calls
+        assert add not in actions(updated)
+        before = world.yubal.calls.copy()
+        await world.tap(add.replace("never_played", "unsafe"))
+        await world.send(f"/subscribe {LIST_URL} unsafe")
+        await world.send("/subscribe https://example.com/playlist?list=abc favorites")
+        assert world.yubal.calls == before
+
+    run(scenario)
+
+
+def test_stream_applies_live_import_updates_without_polling(monkeypatch):
+    class LiveStream(httpx.AsyncByteStream):
+        closed = False
+
+        async def __aiter__(self):
+            job = {"url": TRACK_URL, "id": JOB_ID, "status": "completed"}
+            for kind, status in (("snapshot", "pending"), ("updated", "verified")):
+                job["library_import"] = {"status": status}
+                event = (
+                    {"type": kind, "jobs": [job]}
+                    if kind == "snapshot"
+                    else {"type": kind, "job": job}
+                )
+                yield f"data: {json.dumps(event)}\r\n\r\n".encode()
+                await asyncio.sleep(0.06)
+            await asyncio.Event().wait()
+
+        async def aclose(self):
+            self.closed = True
+
+    async def scenario(world):
+        monkeypatch.setattr(follower, "POLL_INTERVAL", 0.01)
+        stream = LiveStream()
+        world.yubal.answers["GET /api/jobs/sse"] = httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=stream
+        )
+        await world.tap(f"get:v:{VIDEO}")
+        await asyncio.wait_for(world.bot.follower.task, 1)
+        texts = get_texts(world.pop())
+        assert "pending" in texts[0] and "verified" in texts[-1]
+        assert "GET /api/jobs" not in world.yubal.calls
+        assert stream.closed
+
+    run(scenario)
+
+
+def test_setup_commands_are_scoped_by_permission():
+    ok, calls = run_setup(allow_groups=True, admin_users=frozenset({1}))
+    assert ok
+    menus = {
+        p["scope"]["chat_id"]: {command["command"] for command in p["commands"]}
+        for endpoint, p in calls
+        if endpoint == "setMyCommands"
+    }
+    assert {"retry", "status", "library"} <= menus[GROUP_ID]
+    privileged = {"clear", "stopall", "rescan", "subscriptions", "subscribe", "sync"}
+    assert privileged <= menus[1] and not privileged & menus[GROUP_ID]
+
+
+def test_status_distinguishes_scan_outage_from_yubal_outage():
+    async def scenario(world):
+        await enable_features(world, "library_import_status")
+        world.yubal.answers["GET /api/library/status"] = (
+            503,
+            {"message": "Do not relay upstream diagnostics"},
+        )
+        (text,) = get_texts(await world.send("/status"))
+        assert "reachable" in text and "unavailable" in text
+        assert "upstream" not in text
+        world.yubal.answers["GET /api/auth/status"] = (
+            200,
+            {"auth_enabled": True, "authenticated": False},
+        )
+        world.yubal.calls.clear()
+        (text,) = get_texts(await world.send("/status"))
+        assert "API key" in text
+        assert "GET /api/library/status" not in world.yubal.calls
+
+    run(scenario)
+
+
+def test_import_can_recover_after_a_worker_retry():
+    async def scenario(world):
+        await world.tap(f"get:v:{VIDEO}")
+        world.yubal.set_job("completed", library_import={"status": "failed"})
+        (text,) = get_texts(await world.refresh())
+        assert "import failed" in text and "Done" in text
+        world.yubal.set_job("completed", library_import={"status": "scanned"})
+        (text,) = get_texts(await world.refresh())
+        assert "scanned" in text and "verified" not in text
+        assert not world.bot.follower.followed
+
+    run(scenario)
+
+
+def test_retry_does_not_count_tracks_outside_the_retry_as_skipped():
+    async def scenario(world):
+        await world.tap(f"get:v:{VIDEO}")
+        world.yubal.set_job(
+            "completed",
+            download_stats={"success": 2, "skipped_by_reason": {"not_requested": 40}},
+        )
+        (text,) = get_texts(await world.refresh())
+        assert "✅ Done: 2 downloaded." in text
+        assert "skipped" not in text
+
+    run(scenario)
+
+
+def check_rendered_message(parameters):
+    """Check Telegram limits on the visible text and the wire representation."""
+    body = ElementTree.fromstring(f"<body>{parameters['text']}</body>")
+    assert all(node.tag in {"body", "a", "b", "code"} for node in body.iter())
+    text = "".join(body.itertext())
+    assert 0 < len(text.encode("utf-16-le")) // 2 <= 4096
+    for row in get_keyboard(parameters) or []:
+        for button in row:
+            if "callback_data" in button:
+                assert 0 < len(button["callback_data"].encode()) <= 64
+    return text
+
+
+def test_long_unicode_queue_renders_and_hides_internal_fields():
+    async def scenario(world):
+        title = "🎵<&>🎧" * 100
+        job = {
+            "id": "j" * 48,
+            "url": LIST_URL,
+            "status": "completed",
+            "content_info": {**PLAYLIST, "title": title, "artist": title},
+            "outcome": "partial",
+            "playlist_preserved": True,
+            "retryable_tracks": 2,
+            "retryable_ids": ["hidden-id"],
+            "library_changes": {
+                k: 10000 for k in ("audio", "metadata", "covers", "lyrics", "playlists")
+            },
+            "library_import": {
+                "status": "verified",
+                "verified_tracks": 10000,
+                "url": "https://music.example/app/#/playlist/hidden-id/show",
+            },
+            "download_stats": {
+                "success": 123,
+                "failed": 2,
+                "skipped_by_reason": {"file_exists": 912, "hidden-key": 2},
+            },
+        }
+        await enable_features(world, "job_retry")
+        world.yubal.answers["GET /api/jobs"] = (200, {"jobs": [job] * 200})
+        ((_, result),) = await world.send("/queue")
+        text = check_rendered_message(result)
+        assert "🎵<&>🎧" in text and "more." in text
+        assert "hidden" not in str(result) and "music.example" not in str(result)
+        ((_, retries),) = await world.send("/retry")
+        check_rendered_message(retries)
+        assert len(actions(retries)) == 10
+
+    run(scenario)
+
+
+@pytest.mark.parametrize(
+    "admin,group", [(True, False), (False, False), (True, True), (False, True)]
+)
+def test_retry_link_visibility_and_admin_menu(admin, group):
+    async def scenario(_):
+        world = World(
+            allow_groups=True,
+            admin_users=frozenset({1}) if admin else frozenset(),
+            show_links=True,
+        )
+        async with world.application:
+            await enable_features(
+                world, "job_retry", "library_import_status", "smart_playlists"
+            )
+            chat = {"id": GROUP_ID, "type": "supergroup"} if group else CARD["chat"]
+            ((_, result),) = await world.send("/help", chat=chat)
+            assert ("/subscriptions" in check_rendered_message(result)) == (
+                admin and not group
+            )
+            world.yubal.answers["GET /api/subscriptions"] = (
+                200,
+                {"items": [{**SUB, "name": "🎧 <b>A & B</b>"}]},
+            )
+            panel = await world.send("/subscriptions", chat=chat)
+            if admin and not group:
+                check_rendered_message(panel[0][1])
+                _, (_, detail) = await world.tap(actions(panel[0][1])[0])
+                assert "🎧 <b>A & B</b>" in check_rendered_message(detail)
+            else:
+                assert panel == []
+            world.yubal.answers[f"POST /api/jobs/{JOB_ID}/retry"] = (
+                201,
+                {"id": JOB_ID},
+            )
+            await world.send(f"/retry {JOB_ID}", chat=chat)
+            url = "https://music.example/app/#/playlist/public/show"
+            world.yubal.set_job(
+                "completed", library_import={"status": "verified", "url": url}
+            )
+            ((_, result),) = await world.refresh()
+            check_rendered_message(result)
+            assert (url in str(result)) == (not group)
+            assert url not in result["text"]
+            assert result["link_preview_options"] == {"is_disabled": True}
+            await world.bot.post_stop(world.application)
+
+    run(scenario)
+
+
+def test_edit_rate_coalesces_bursts_without_losing_verification(monkeypatch):
+    async def scenario(world):
+        now = 0
+        monkeypatch.setattr(follower, "time", SimpleNamespace(monotonic=lambda: now))
+        monkeypatch.setattr(follower, "EDIT_INTERVAL", 5)
+        await world.tap(f"get:v:{VIDEO}")
+        times = []
+        for tick in range(1, 21):
+            now = tick / 2
+            if tick < 14:
+                world.yubal.set_job("downloading", progress=tick * 7)
+            else:
+                state = "scanning" if tick < 17 else "verified"
+                world.yubal.set_job("completed", library_import={"status": state})
+            for action, result in await world.refresh():
+                assert action == "editMessageText"
+                times.append((now, check_rendered_message(result)))
+        assert [time for time, _ in times] == [5, 10]
+        assert "70%" in times[0][1]
+        assert "verified" in times[1][1]
+
+    run(scenario)
+
+
+def test_queue_hides_private_parameters_and_unrecognized_urls():
+    async def scenario(world):
+        world.yubal.answers["GET /api/jobs"] = (
+            200,
+            {
+                "jobs": [
+                    {
+                        "id": "a",
+                        "status": "pending",
+                        "url": f"{TRACK_URL}&token=hidden",
+                    },
+                    {
+                        "id": "b",
+                        "status": "failed",
+                        "url": "https://user:hidden@music.example/path",
+                    },
+                ]
+            },
+        )
+        ((_, result),) = await world.send("/queue")
+        assert TRACK_URL in result["text"]
+        assert "hidden" not in str(result) and "music.example" not in str(result)
+        assert result["link_preview_options"] == {"is_disabled": True}
+
+    run(scenario)
+
+
+def test_stop_alert_fits_telegram_with_non_bmp_characters():
+    async def scenario(world):
+        world.yubal.answers[f"POST /api/jobs/{JOB_ID}/cancel"] = (
+            502,
+            {"message": "🎧" * 250},
+        )
+        ((_, result),) = await world.tap(f"stop:{JOB_ID}")
+        assert result["show_alert"]
+        assert len(result["text"].encode("utf-16-le")) // 2 <= 200
+
+    run(scenario)

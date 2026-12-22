@@ -11,6 +11,9 @@ VARIABLES = {
     "BOT_TOKEN_FILE",
     "ALLOWED_USERS",
     "ALLOWED_USERS_FILE",
+    "ADMIN_USERS",
+    "ADMIN_USERS_FILE",
+    "SHOW_NAVIDROME_LINKS",
     "YUBAL_URL",
     "YUBAL_API_KEY",
     "YUBAL_API_KEY_FILE",
@@ -165,6 +168,22 @@ def test_flags(load, flag, option, value, expected):
     argv = [option + flag.replace("_", "-")] if option else []
     env = {} if value is None else {flag.upper(): value}
     assert getattr(load(argv, **ENV, **env), flag) is expected
+
+
+def test_private_admins_and_optional_links(load):
+    config = load(**ENV)
+    assert not config.admin_users and not config.show_navidrome_links
+    config = load(**ENV, ADMIN_USERS="7", SHOW_NAVIDROME_LINKS="true")
+    assert config.admin_users == {7} and config.show_navidrome_links
+    config = load(
+        ["--admin-users-file", "{dir}/users"],
+        BOT_TOKEN="1:ENV",
+        ALLOWED_USERS="11,22,33",
+    )
+    assert config.admin_users == {11, 22, 33}
+    for admins in ("-10", "9", "0", "7,8"):
+        with pytest.raises(SystemExit):
+            load(BOT_TOKEN="1:ENV", ALLOWED_USERS="7,-10", ADMIN_USERS=admins)
 
 
 def test_profile(load):
